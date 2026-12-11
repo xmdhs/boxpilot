@@ -238,6 +238,17 @@ func TestParseConfigDepthJSONCLexing(t *testing.T) {
 			t.Fatalf("malformed JSONC accepted: %q", input)
 		}
 	}
+	// 新版 hujson 接受以 EOF 结束的行注释，预扫描须独立守住严格语义。
+	for _, input := range []string{"{} // no newline", "{} //\r", "{} /* unterminated"} {
+		if _, err := parseConfig([]byte(input)); err == nil {
+			t.Fatalf("preflight accepted unterminated comment: %q", input)
+		}
+	}
+	for _, input := range []string{"{} // ends with newline\n", "{} //\r\n", "// leading comment\n{}"} {
+		if _, err := parseConfig([]byte(input)); err != nil {
+			t.Fatalf("valid line comment rejected: %q: %v", input, err)
+		}
+	}
 }
 
 func TestProfileRejectsSymlinksAndCorruption(t *testing.T) {

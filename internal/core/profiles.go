@@ -125,6 +125,14 @@ func checkConfigDepth(content []byte) error {
 			}
 		}
 	}
+	// 新版 hujson 接受以 EOF 直接结束的行注释，这里保持严格语义：
+	// 行注释必须以换行结束，块注释必须闭合。
+	switch state {
+	case lineComment:
+		return errors.New("invalid JSONC: line comment must end with a newline")
+	case blockComment:
+		return errors.New("invalid JSONC: unterminated block comment")
+	}
 	return nil
 }
 
