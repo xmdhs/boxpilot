@@ -314,3 +314,40 @@ func TestLogCopyFeedbackReportsFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestPageScrollbarsFlushWithWindowAndClearOfContent(t *testing.T) {
+	const width, height = float32(1140), float32(640)
+	a := fixture(t)
+	a.page.Set("overview")
+	tt := ui.NewTester(a.view, width, height)
+
+	findFlushScroll := func() (ui.AccessInfo, bool) {
+		for _, info := range tt.AccessAll() {
+			if info.Role == ui.RoleScroll && info.Bounds.X+info.Bounds.W >= width-0.5 && info.Bounds.Y+info.Bounds.H >= height-0.5 {
+				return info, true
+			}
+		}
+		return ui.AccessInfo{}, false
+	}
+
+	if _, ok := findFlushScroll(); !ok {
+		t.Fatal("overview scroll container is not flush with window right/bottom edges")
+	}
+
+	verText := a.snapshot.Peek().Version
+	ver, ok := tt.AccessByRole(ui.RoleText, verText)
+	if !ok {
+		t.Fatal("overview version text not found")
+	}
+	if verRight := ver.Bounds.X + ver.Bounds.W; verRight > width-pagePadding+1 {
+		t.Fatalf("version text right edge = %.1f overlaps scrollbar gutter (max %.1f)", verRight, width-pagePadding)
+	}
+
+	for _, page := range []string{"groups", "tools", "core", "settings"} {
+		a.page.Set(page)
+		tt.Frame()
+		if _, ok := findFlushScroll(); !ok {
+			t.Fatalf("page %q scroll container is not flush with window right/bottom edges", page)
+		}
+	}
+}

@@ -73,7 +73,7 @@ func (a *App) view() {
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
 				a.toolbar(compact)
 				ui.DynamicOn(a.page.Get, func(page string) {
-					ui.Column().Key(page).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Padding(pagePadding), style.Gap(pageGap), pageTransition).Children(func() {
+					ui.Column().Key(page).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), pageTransition).Children(func() {
 						switch page {
 						case "overview":
 							a.overview()
@@ -363,11 +363,11 @@ func (a *App) dialogs() {
 			style.Gap(16),
 		)
 		ui.Text(locales.In(a.language()).Error()).Style(style.FontSize(20), style.FontWeight(style.Bold))
-		ui.ScrollView().Style(style.MaxHeight(300)).Children(func() {
+		ui.ScrollView().Style(style.MaxHeight(300), style.Width(style.Fill)).Children(func() {
 			ui.Text(func() string {
 				a.dialogRev.Get()
 				return a.errorText
-			}).Selectable().Style(style.Font("monospace"), style.FontSize(12))
+			}).Selectable().Style(style.Font("monospace"), style.FontSize(12), style.Padding(0, scrollbarGutter, 0, 0))
 		})
 		ui.Row().Style(style.Gap(10), style.Justify(style.End)).Children(func() {
 			transitionedButton(locales.In(a.language()).Copy()).OnClick(func() { c.WriteClipboard(a.errorText) })

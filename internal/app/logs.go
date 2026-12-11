@@ -39,50 +39,6 @@ func (a *App) logs() {
 	c := ui.Current()
 	var logList *ui.ListElement[model.LogEntry, uint64]
 
-	a.pageTitle(locales.In(a.language()).Logs(), func() {
-		transitionedButton(func() string {
-			if a.logsPaused.Get() {
-				return locales.In(a.language()).ResumeUpdates()
-			}
-			return locales.In(a.language()).PauseUpdates()
-		}).OnClick(func() {
-			next := !a.logsPaused.Peek()
-			if next {
-				a.frozenLogs = append([]model.LogEntry(nil), a.snapshot.Peek().Logs...)
-			} else {
-				a.frozenLogs = nil
-			}
-			a.logsPaused.Set(next)
-			if !next && logList != nil {
-				logList.ScrollToEnd()
-			}
-		})
-		transitionedButton(locales.In(a.language()).CopyLogs()).OnClick(func() {
-			var b strings.Builder
-			for _, e := range a.visibleLogs() {
-				b.WriteString(a.redactSensitive(plainLog(e.Message)))
-				b.WriteByte('\n')
-			}
-			c.WriteClipboardThen(b.String(), func(err error) {
-				if err != nil {
-					a.fail(err)
-					return
-				}
-			})
-		})
-		transitionedButton(locales.In(a.language()).ClearLogs()).Disabled(func() bool {
-			return !a.connected.Get()
-		}).OnClick(func() {
-			a.confirm(locales.In(a.language()).ClearLogs(), "", func() {
-				a.rpc("clear-logs", func(ctx context.Context, client *api.Client) error { return client.ClearLogs(ctx) })
-			})
-		})
-	})
-
-	ui.Show(a.logsPaused.Get, func() {
-		a.label(locales.In(a.language()).UpdatesArePausedThisIsAFrozenSnapshotResumeToSeeTheLatestLogs())
-	})
-
 	all := locales.In(a.language()).All()
 	levelOption := ui.NewSignal(all)
 	ui.Watch(func() string {
@@ -95,19 +51,65 @@ func (a *App) logs() {
 		levelOption.Set(v)
 	})
 
-	ui.Row().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
-		ui.SearchField(a.logsQuery).Key("log-query").Style(style.Grow(1), style.MinWidth(0)).Label(locales.In(a.language()).Search())
-		ui.Select(levelOption, []string{all, "PANIC", "FATAL", "ERROR", "WARN", "INFO", "DEBUG", "TRACE"}).Key("log-level").Style(style.Width(110), style.NoShrink(true)).Label(locales.In(a.language()).LogLevel()).OnChange(func() {
-			selected := levelOption.Peek()
-			if selected == all {
-				a.logLevel.Set("all")
-			} else {
-				a.logLevel.Set(selected)
-			}
+	pageHeader(func() {
+		a.pageTitle(locales.In(a.language()).Logs(), func() {
+			transitionedButton(func() string {
+				if a.logsPaused.Get() {
+					return locales.In(a.language()).ResumeUpdates()
+				}
+				return locales.In(a.language()).PauseUpdates()
+			}).OnClick(func() {
+				next := !a.logsPaused.Peek()
+				if next {
+					a.frozenLogs = append([]model.LogEntry(nil), a.snapshot.Peek().Logs...)
+				} else {
+					a.frozenLogs = nil
+				}
+				a.logsPaused.Set(next)
+				if !next && logList != nil {
+					logList.ScrollToEnd()
+				}
+			})
+			transitionedButton(locales.In(a.language()).CopyLogs()).OnClick(func() {
+				var b strings.Builder
+				for _, e := range a.visibleLogs() {
+					b.WriteString(a.redactSensitive(plainLog(e.Message)))
+					b.WriteByte('\n')
+				}
+				c.WriteClipboardThen(b.String(), func(err error) {
+					if err != nil {
+						a.fail(err)
+						return
+					}
+				})
+			})
+			transitionedButton(locales.In(a.language()).ClearLogs()).Disabled(func() bool {
+				return !a.connected.Get()
+			}).OnClick(func() {
+				a.confirm(locales.In(a.language()).ClearLogs(), "", func() {
+					a.rpc("clear-logs", func(ctx context.Context, client *api.Client) error { return client.ClearLogs(ctx) })
+				})
+			})
 		})
-	})
 
-	a.unsupported("logs")
+		ui.Show(a.logsPaused.Get, func() {
+			a.label(locales.In(a.language()).UpdatesArePausedThisIsAFrozenSnapshotResumeToSeeTheLatestLogs())
+		})
+
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+			ui.SearchField(a.logsQuery).Key("log-query").Style(style.Grow(1), style.MinWidth(0)).Label(locales.In(a.language()).Search())
+			ui.Select(levelOption, []string{all, "PANIC", "FATAL", "ERROR", "WARN", "INFO", "DEBUG", "TRACE"}).Key("log-level").Style(style.Width(110), style.NoShrink(true)).Label(locales.In(a.language()).LogLevel()).OnChange(func() {
+				selected := levelOption.Peek()
+				if selected == all {
+					a.logLevel.Set("all")
+				} else {
+					a.logLevel.Set(selected)
+				}
+			})
+		})
+
+		a.unsupported("logs")
+	})
 
 	logsField := a.snapshot.Field(func(sn *api.Snapshot) *[]model.LogEntry { return &sn.Logs })
 	entries := ui.NewMemoFunc(func() []model.LogEntry {
@@ -119,26 +121,28 @@ func (a *App) logs() {
 		return a.filterLogs(src, paused, a.logsQuery.Get(), a.logLevel.Get())
 	}, nil)
 
-	logList = ui.List(entries, func(e model.LogEntry) uint64 {
-		return e.ID
-	}, func(entry model.LogEntry, _ ui.ListRow) {
-		color := style.Palette.TextMuted
-		if entry.Level <= 2 {
-			color = style.Palette.Danger
-		} else if entry.Level == 3 {
-			color = style.Palette.Warning
-		}
-		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Padding(5, 12), style.Align(style.Start)).Children(func() {
-			ui.Text(entry.Level.String()).Style(style.Font("monospace"), style.FontSize(10), style.Width(48), style.TextColor(color))
-			ui.Spans(func() []ui.Span {
-				return a.logSpans(a.redactSensitive(entry.Message), a.logsQuery.Get())
-			}).Style(style.Font("monospace"), style.FontSize(12), style.Grow(1)).Selectable()
-		})
-	}).FollowEnd().Style(style.Grow(1), style.Background(colorCard), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(12))
-	logList.Key("log-list")
+	ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Padding(0, pagePadding, pagePadding, pagePadding), style.Gap(12)).Children(func() {
+		logList = ui.List(entries, func(e model.LogEntry) uint64 {
+			return e.ID
+		}, func(entry model.LogEntry, _ ui.ListRow) {
+			color := style.Palette.TextMuted
+			if entry.Level <= 2 {
+				color = style.Palette.Danger
+			} else if entry.Level == 3 {
+				color = style.Palette.Warning
+			}
+			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Padding(5, 16, 5, 12), style.Align(style.Start)).Children(func() {
+				ui.Text(entry.Level.String()).Style(style.Font("monospace"), style.FontSize(10), style.Width(48), style.TextColor(color))
+				ui.Spans(func() []ui.Span {
+					return a.logSpans(a.redactSensitive(entry.Message), a.logsQuery.Get())
+				}).Style(style.Font("monospace"), style.FontSize(12), style.Grow(1)).Selectable()
+			})
+		}).FollowEnd().Style(style.Grow(1), style.Width(style.Fill), style.Background(colorCard), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(12))
+		logList.Key("log-list")
 
-	ui.Show(func() bool { return len(entries.Get()) == 0 }, func() {
-		a.label(locales.In(a.language()).EmptyLogs())
+		ui.Show(func() bool { return len(entries.Get()) == 0 }, func() {
+			a.label(locales.In(a.language()).EmptyLogs())
+		})
 	})
 }
 

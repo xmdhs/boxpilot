@@ -36,7 +36,6 @@ func (a *App) cardTitle(id string) string {
 
 func (a *App) overview() {
 	c := ui.Current()
-	a.pageTitle(locales.In(a.language()).Overview(), nil)
 
 	uptimeTick := ui.NewSignal(0)
 	var cancelTick func()
@@ -124,125 +123,127 @@ func (a *App) overview() {
 		a.coreRev.Get()
 		return (serversCount.Get() == 0 && len(a.profiles) == 0) || !a.connected.Get()
 	}, func() {
-		a.overviewProfile()
+		pageScroll(pageGap, true, func() {
+			a.pageTitle(locales.In(a.language()).Overview(), nil)
+			a.overviewProfile()
+		})
 	}, func() {
-		ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
-			ui.Column().Style(style.Gap(18), style.Width(style.Fill)).Children(func() {
-				ui.Row().Style(style.Gap(12), style.Wrap(true), style.Align(style.Center)).Children(func() {
-					a.pillDyn(func() string {
-						switch serviceStatus.Get() {
-						case daemon.ServiceStatus_STARTING:
-							return locales.In(a.language()).ServiceStarting()
-						case daemon.ServiceStatus_STARTED:
-							return locales.In(a.language()).ServiceIsRunning()
-						case daemon.ServiceStatus_STOPPING:
-							return locales.In(a.language()).ServiceStopping()
-						case daemon.ServiceStatus_FATAL:
-							return locales.In(a.language()).ServiceFailedToStart()
-						default:
-							return locales.In(a.language()).ServiceNotStarted()
-						}
-					}, func() style.Color {
-						return a.statusColor(phase.Get())
-					})
-					ui.Show(func() bool {
-						return startedAt.Get() > 0
-					}, func() {
-						a.labelDyn(func() string {
-							uptimeTick.Get()
-							s := startedAt.Get()
-							if s <= 0 {
-								return ""
-							}
-							return locales.In(a.language()).Uptime() + " " + model.FormatDuration(time.Since(time.UnixMilli(s)))
-						})
-					})
-					ui.Spacer()
-					a.labelDyn(version.Get)
+		pageScroll(18, true, func() {
+			a.pageTitle(locales.In(a.language()).Overview(), nil)
+			ui.Row().Style(style.Gap(12), style.Wrap(true), style.Align(style.Center)).Children(func() {
+				a.pillDyn(func() string {
+					switch serviceStatus.Get() {
+					case daemon.ServiceStatus_STARTING:
+						return locales.In(a.language()).ServiceStarting()
+					case daemon.ServiceStatus_STARTED:
+						return locales.In(a.language()).ServiceIsRunning()
+					case daemon.ServiceStatus_STOPPING:
+						return locales.In(a.language()).ServiceStopping()
+					case daemon.ServiceStatus_FATAL:
+						return locales.In(a.language()).ServiceFailedToStart()
+					default:
+						return locales.In(a.language()).ServiceNotStarted()
+					}
+				}, func() style.Color {
+					return a.statusColor(phase.Get())
 				})
-
-				ui.Row().Key("overview-cards").Style(style.Wrap(true), style.Align(style.Stretch), style.Gap(16), style.Width(style.Fill)).Children(func() {
-					ui.Dynamic(func() {
-						order := cardsField.Get()
-						disabled := disabledCardsField.Get()
-						if len(order) == 0 {
-							order = cardIDs
+				ui.Show(func() bool {
+					return startedAt.Get() > 0
+				}, func() {
+					a.labelDyn(func() string {
+						uptimeTick.Get()
+						s := startedAt.Get()
+						if s <= 0 {
+							return ""
 						}
-						for _, id := range order {
-							id := id
-							if !includes(cardIDs, id) || includes(disabled, id) {
-								continue
-							}
-							renderCard := func() {
-								card := a.card(a.cardTitle(id), func() {
-									switch id {
-									case "upload":
-										ui.Text(uplinkRate.Get).Style(style.Font("monospace"), style.FontSize(25), style.FontWeight(500))
-										a.labelDyn(uplinkTotal.Get).Style(style.Font("monospace"))
-										a.sparkline(uploadHist)
-									case "download":
-										ui.Text(downlinkRate.Get).Style(style.Font("monospace"), style.FontSize(25), style.FontWeight(500))
-										a.labelDyn(downlinkTotal.Get).Style(style.Font("monospace"))
-										a.sparkline(downloadHist)
-									case "status":
-										a.lineDyn(locales.In(a.language()).Memory(), memoryText.Get)
-										a.lineDyn("Goroutines", goroutinesText.Get)
-									case "connections":
-										a.lineDyn(locales.In(a.language()).Inbound(), connsInText.Get)
-										a.lineDyn(locales.In(a.language()).Outbound(), connsOutText.Get)
-									case "mode":
-										ui.DynamicOn(modesKey.Get, func(_ string) {
-											modes := append([]string(nil), a.snapshot.Peek().Modes...)
-											if len(modes) > 1 && len(modes) <= 3 {
-												indexOf := func(current string) int {
-													for i, mode := range modes {
-														if mode == current {
-															return i
-														}
-													}
-													return 0
-												}
-												selected := ui.NewSignal(indexOf(currentMode.Peek()))
-												ui.Watch(func() int {
-													return indexOf(currentMode.Get())
-												}, func(v, _ int) { selected.Set(v) })
-												ui.Segmented(selected, modes...).FillEqually().Key("mode-segmented").Style(style.Width(style.Fill)).Label(locales.In(a.language()).ClashMode()).OnChange(func() {
-													idx := selected.Peek()
-													if idx >= 0 && idx < len(modes) {
-														next := modes[idx]
-														a.rpc("mode", func(ctx context.Context, client *api.Client) error { return client.SetClashMode(ctx, next) })
-													}
-												})
-											} else if len(modes) > 3 {
-												mode := ui.NewSignal(currentMode.Peek())
-												ui.Watch(currentMode.Get, func(v, _ string) { mode.Set(v) })
-												ui.Select(mode, modes).Key("mode-select").Style(style.Width(style.Fill)).Label(locales.In(a.language()).ClashMode()).OnChange(func() {
-													next := mode.Peek()
-													a.rpc("mode", func(ctx context.Context, client *api.Client) error { return client.SetClashMode(ctx, next) })
-												})
-											}
-										})
-									}
-								})
-								basis := style.Basis(overviewCardWidth)
-								if id == "mode" {
-									basis = style.Basis(style.Percent(100))
-								}
-								card.Key("card-"+id).Label(locales.In(a.language()).DashboardCard()+": "+a.cardTitle(id)).Style(basis, style.Grow(1), style.MinWidth(0))
-							}
-							if id == "mode" {
-								ui.Show(hasModes.Get, renderCard)
-							} else {
-								renderCard()
-							}
-						}
+						return locales.In(a.language()).Uptime() + " " + model.FormatDuration(time.Since(time.UnixMilli(s)))
 					})
 				})
-
-				a.overviewProfile()
-				a.unsupported("status")
-				a.unsupported("clashMode")
+				ui.Spacer()
+				a.labelDyn(version.Get)
 			})
+
+			ui.Row().Key("overview-cards").Style(style.Wrap(true), style.Align(style.Stretch), style.Gap(16), style.Width(style.Fill)).Children(func() {
+				ui.Dynamic(func() {
+					order := cardsField.Get()
+					disabled := disabledCardsField.Get()
+					if len(order) == 0 {
+						order = cardIDs
+					}
+					for _, id := range order {
+						id := id
+						if !includes(cardIDs, id) || includes(disabled, id) {
+							continue
+						}
+						renderCard := func() {
+							card := a.card(a.cardTitle(id), func() {
+								switch id {
+								case "upload":
+									ui.Text(uplinkRate.Get).Style(style.Font("monospace"), style.FontSize(25), style.FontWeight(500))
+									a.labelDyn(uplinkTotal.Get).Style(style.Font("monospace"))
+									a.sparkline(uploadHist)
+								case "download":
+									ui.Text(downlinkRate.Get).Style(style.Font("monospace"), style.FontSize(25), style.FontWeight(500))
+									a.labelDyn(downlinkTotal.Get).Style(style.Font("monospace"))
+									a.sparkline(downloadHist)
+								case "status":
+									a.lineDyn(locales.In(a.language()).Memory(), memoryText.Get)
+									a.lineDyn("Goroutines", goroutinesText.Get)
+								case "connections":
+									a.lineDyn(locales.In(a.language()).Inbound(), connsInText.Get)
+									a.lineDyn(locales.In(a.language()).Outbound(), connsOutText.Get)
+								case "mode":
+									ui.DynamicOn(modesKey.Get, func(_ string) {
+										modes := append([]string(nil), a.snapshot.Peek().Modes...)
+										if len(modes) > 1 && len(modes) <= 3 {
+											indexOf := func(current string) int {
+												for i, mode := range modes {
+													if mode == current {
+														return i
+													}
+												}
+												return 0
+											}
+											selected := ui.NewSignal(indexOf(currentMode.Peek()))
+											ui.Watch(func() int {
+												return indexOf(currentMode.Get())
+											}, func(v, _ int) { selected.Set(v) })
+											ui.Segmented(selected, modes...).FillEqually().Key("mode-segmented").Style(style.Width(style.Fill)).Label(locales.In(a.language()).ClashMode()).OnChange(func() {
+												idx := selected.Peek()
+												if idx >= 0 && idx < len(modes) {
+													next := modes[idx]
+													a.rpc("mode", func(ctx context.Context, client *api.Client) error { return client.SetClashMode(ctx, next) })
+												}
+											})
+										} else if len(modes) > 3 {
+											mode := ui.NewSignal(currentMode.Peek())
+											ui.Watch(currentMode.Get, func(v, _ string) { mode.Set(v) })
+											ui.Select(mode, modes).Key("mode-select").Style(style.Width(style.Fill)).Label(locales.In(a.language()).ClashMode()).OnChange(func() {
+												next := mode.Peek()
+												a.rpc("mode", func(ctx context.Context, client *api.Client) error { return client.SetClashMode(ctx, next) })
+											})
+										}
+									})
+								}
+							})
+							basis := style.Basis(overviewCardWidth)
+							if id == "mode" {
+								basis = style.Basis(style.Percent(100))
+							}
+							card.Key("card-"+id).Label(locales.In(a.language()).DashboardCard()+": "+a.cardTitle(id)).Style(basis, style.Grow(1), style.MinWidth(0))
+						}
+						if id == "mode" {
+							ui.Show(hasModes.Get, renderCard)
+						} else {
+							renderCard()
+						}
+					}
+				})
+			})
+
+			a.overviewProfile()
+			a.unsupported("status")
+			a.unsupported("clashMode")
 		})
 	})
 }

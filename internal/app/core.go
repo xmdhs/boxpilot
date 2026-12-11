@@ -17,151 +17,151 @@ import (
 )
 
 func (a *App) coreView() {
-	a.pageTitle(locales.In(a.language()).Core(), func() {
-		transitionedButton(locales.In(a.language()).Refresh()).Disabled(func() bool {
-			a.busyRev.Get()
-			return a.busy["local-files"]
-		}).OnClick(a.refreshLocal)
+	pageHeader(func() {
+		a.pageTitle(locales.In(a.language()).Core(), func() {
+			transitionedButton(locales.In(a.language()).Refresh()).Disabled(func() bool {
+				a.busyRev.Get()
+				return a.busy["local-files"]
+			}).OnClick(a.refreshLocal)
+		})
 	})
 
-	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(18)).Children(func() {
-			if core.ElevatedCoreSupported() {
-				elevateField := a.settings.Field(func(st *storage.Settings) *bool { return &st.ElevateCore })
-				elevate := ui.NewSignal(elevateField.Peek())
-				ui.Watch(elevateField.Get, func(v, _ bool) {
-					elevate.Set(v)
+	pageScroll(18, false, func() {
+		if core.ElevatedCoreSupported() {
+			elevateField := a.settings.Field(func(st *storage.Settings) *bool { return &st.ElevateCore })
+			elevate := ui.NewSignal(elevateField.Peek())
+			ui.Watch(elevateField.Get, func(v, _ bool) {
+				elevate.Set(v)
+			})
+			a.card(locales.In(a.language()).RunSingBoxAsAdministrator(), func() {
+				transitionedSwitch(elevate, locales.In(a.language()).RunSingBoxAsAdministrator()).Disabled(func() bool {
+					a.busyRev.Get()
+					a.coreRev.Get()
+					return a.busy["core-start"] || a.busy["core-stop"] || a.coreState.Phase == "running" || a.coreState.Phase == "starting"
+				}).OnChange(func() {
+					next := elevate.Peek()
+					a.settings.Update(func(st *storage.Settings) { st.ElevateCore = next })
+					a.saveSettings()
+					a.replaceCoreController()
 				})
-				a.card(locales.In(a.language()).RunSingBoxAsAdministrator(), func() {
-					transitionedSwitch(elevate, locales.In(a.language()).RunSingBoxAsAdministrator()).Disabled(func() bool {
-						a.busyRev.Get()
-						a.coreRev.Get()
-						return a.busy["core-start"] || a.busy["core-stop"] || a.coreState.Phase == "running" || a.coreState.Phase == "starting"
-					}).OnChange(func() {
-						next := elevate.Peek()
-						a.settings.Update(func(st *storage.Settings) { st.ElevateCore = next })
-						a.saveSettings()
-						a.replaceCoreController()
-					})
-					a.label(locales.In(a.language()).WindowsUserAccountControlAsksForApprovalWhenSingBoxStartsAndAgainWhenItStopsBoxPilotItselfDoesNotRunAsAdministrator())
-				})
-			}
+				a.label(locales.In(a.language()).WindowsUserAccountControlAsksForApprovalWhenSingBoxStartsAndAgainWhenItStopsBoxPilotItselfDoesNotRunAsAdministrator())
+			})
+		}
 
-			ui.Show(func() bool {
-				a.coreRev.Get()
-				return len(a.cpuCoreGroups) > 1
-			}, func() {
-				cpuOptionsFn := func() ([]string, []string) {
-					values := []string{locales.In(a.language()).AutomaticLetWindowsSchedule()}
-					keys := []string{"auto"}
-					for _, group := range a.cpuCoreGroups {
-						values = append(values, a.cpuCoreGroupLabel(group))
-						keys = append(keys, group.Key)
-					}
-					return values, keys
+		ui.Show(func() bool {
+			a.coreRev.Get()
+			return len(a.cpuCoreGroups) > 1
+		}, func() {
+			cpuOptionsFn := func() ([]string, []string) {
+				values := []string{locales.In(a.language()).AutomaticLetWindowsSchedule()}
+				keys := []string{"auto"}
+				for _, group := range a.cpuCoreGroups {
+					values = append(values, a.cpuCoreGroupLabel(group))
+					keys = append(keys, group.Key)
 				}
-				selectedCPU := ui.NewSignal(locales.In(a.language()).AutomaticLetWindowsSchedule())
-				ui.Watch(func() string {
+				return values, keys
+			}
+			selectedCPU := ui.NewSignal(locales.In(a.language()).AutomaticLetWindowsSchedule())
+			ui.Watch(func() string {
+				a.coreRev.Get()
+				values, keys := cpuOptionsFn()
+				for i, key := range keys {
+					if key == a.cpuCoreChoice {
+						return values[i]
+					}
+				}
+				return values[0]
+			}, func(v, _ string) {
+				selectedCPU.Set(v)
+			})
+			a.card(locales.In(a.language()).CpuScheduling(), func() {
+				transitionedSelect(selectedCPU, func() []string {
 					a.coreRev.Get()
+					values, _ := cpuOptionsFn()
+					return values
+				}).Style(s.Width(s.Fill)).Label(locales.In(a.language()).CoreType()).OnChange(func() {
+					chosen := selectedCPU.Peek()
 					values, keys := cpuOptionsFn()
-					for i, key := range keys {
-						if key == a.cpuCoreChoice {
-							return values[i]
+					for i, value := range values {
+						if value == chosen {
+							a.cpuCoreChoice = keys[i]
+							choice := keys[i]
+							a.settings.Update(func(st *storage.Settings) { st.CPUCoreChoice = choice })
+							a.saveSettings()
+							break
 						}
 					}
-					return values[0]
-				}, func(v, _ string) {
-					selectedCPU.Set(v)
 				})
-				a.card(locales.In(a.language()).CpuScheduling(), func() {
-					transitionedSelect(selectedCPU, func() []string {
-						a.coreRev.Get()
-						values, _ := cpuOptionsFn()
-						return values
-					}).Style(s.Width(s.Fill)).Label(locales.In(a.language()).CoreType()).OnChange(func() {
-						chosen := selectedCPU.Peek()
-						values, keys := cpuOptionsFn()
-						for i, value := range values {
-							if value == chosen {
-								a.cpuCoreChoice = keys[i]
-								choice := keys[i]
-								a.settings.Update(func(st *storage.Settings) { st.CPUCoreChoice = choice })
-								a.saveSettings()
-								break
-							}
-						}
-					})
-					transitionedPrimaryButton(locales.In(a.language()).ApplyToLocalSingBox()).Disabled(func() bool {
-						a.busyRev.Get()
-						a.coreRev.Get()
-						return a.busy["cpu-core-selection"] || a.coreState.Phase != "running"
-					}).OnClick(a.applyCPUCoreChoice)
-					a.label(locales.In(a.language()).OnlyAffectsTheLocalProcessManagedByBoxPilotCPUSetsAreASoftSchedulingPreferenceNotStrictAffinityTheChoiceIsRememberedAndReappliedAfterRestartInAdministratorModeApplyingCPUSetsUsesASeparateOneShotUACElevatedAction())
-				})
+				transitionedPrimaryButton(locales.In(a.language()).ApplyToLocalSingBox()).Disabled(func() bool {
+					a.busyRev.Get()
+					a.coreRev.Get()
+					return a.busy["cpu-core-selection"] || a.coreState.Phase != "running"
+				}).OnClick(a.applyCPUCoreChoice)
+				a.label(locales.In(a.language()).OnlyAffectsTheLocalProcessManagedByBoxPilotCPUSetsAreASoftSchedulingPreferenceNotStrictAffinityTheChoiceIsRememberedAndReappliedAfterRestartInAdministratorModeApplyingCPUSetsUsesASeparateOneShotUACElevatedAction())
 			})
+		})
 
-			a.card(locales.In(a.language()).Service(), func() {
-				a.pillDyn(func() string {
-					a.coreRev.Get()
-					return a.corePhase()
-				}, func() s.Color {
-					a.coreRev.Get()
-					return a.statusColor(a.coreState.Phase)
-				})
-				profileIDField := a.settings.Field(func(st *storage.Settings) *string { return &st.ProfileID })
-				ui.Dynamic(func() {
-					a.coreRev.Get()
-					selectedProfileID := profileIDField.Get()
-					a.line(locales.In(a.language()).Version(), a.coreState.Version)
-					if a.coreState.Phase == "running" {
-						a.line(locales.In(a.language()).RunningProfile(), a.runningProfileName())
-						if a.coreProfileID != "" && selectedProfileID != "" && selectedProfileID != a.coreProfileID {
-							a.label(locales.In(a.language()).AnotherProfileIsSelectedTheRunningCoreIsUnchangedUntilTheNextStart())
-						}
-					}
-					if a.coreState.PID > 0 {
-						a.line("PID", fmt.Sprint(a.coreState.PID))
-					}
-					if a.coreState.URL != "" {
-						a.line("API", a.coreState.URL)
-					}
-				})
-				ui.Show(func() bool {
-					a.coreRev.Get()
-					return a.coreState.Error != ""
-				}, func() {
-					ui.Text(func() string {
-						a.coreRev.Get()
-						return a.coreState.Error
-					}).Style(s.TextColor(s.Palette.Danger), s.FontSize(12)).Selectable()
-				})
-				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
-					transitionedPrimaryButton(locales.In(a.language()).Start()).Disabled(func() bool {
-						a.busyRev.Get()
-						a.coreRev.Get()
-						return a.busy["core-start"] || a.busy["core-stop"] || a.busy["remote-profile-restart"] || a.busy["cpu-core-detection"] || a.coreState.Phase == "running" || a.closing.Get()
-					}).OnClick(func() { a.startCore(false) })
-					transitionedButton(locales.In(a.language()).Stop()).Disabled(func() bool {
-						a.busyRev.Get()
-						a.coreRev.Get()
-						return a.busy["core-stop"] || a.coreState.Phase == "stopped" || a.coreState.Phase == ""
-					}).OnClick(a.stopCore)
-				})
-				a.label(locales.In(a.language()).OnlyChildProcessesStartedHereAreManagedQuitStopsTheCoreHidingKeepsItRunning())
+		a.card(locales.In(a.language()).Service(), func() {
+			a.pillDyn(func() string {
+				a.coreRev.Get()
+				return a.corePhase()
+			}, func() s.Color {
+				a.coreRev.Get()
+				return a.statusColor(a.coreState.Phase)
 			})
-
-			a.coreManagementCard()
-
+			profileIDField := a.settings.Field(func(st *storage.Settings) *string { return &st.ProfileID })
+			ui.Dynamic(func() {
+				a.coreRev.Get()
+				selectedProfileID := profileIDField.Get()
+				a.line(locales.In(a.language()).Version(), a.coreState.Version)
+				if a.coreState.Phase == "running" {
+					a.line(locales.In(a.language()).RunningProfile(), a.runningProfileName())
+					if a.coreProfileID != "" && selectedProfileID != "" && selectedProfileID != a.coreProfileID {
+						a.label(locales.In(a.language()).AnotherProfileIsSelectedTheRunningCoreIsUnchangedUntilTheNextStart())
+					}
+				}
+				if a.coreState.PID > 0 {
+					a.line("PID", fmt.Sprint(a.coreState.PID))
+				}
+				if a.coreState.URL != "" {
+					a.line("API", a.coreState.URL)
+				}
+			})
 			ui.Show(func() bool {
 				a.coreRev.Get()
-				return a.coreState.Output != ""
+				return a.coreState.Error != ""
 			}, func() {
-				a.card(locales.In(a.language()).Logs(), func() {
-					ui.Text(func() string {
-						a.coreRev.Get()
-						return a.coreState.Output
-					}).Style(s.Font("monospace"), s.FontSize(11), s.MaxHeight(240)).Selectable()
-				})
+				ui.Text(func() string {
+					a.coreRev.Get()
+					return a.coreState.Error
+				}).Style(s.TextColor(s.Palette.Danger), s.FontSize(12)).Selectable()
+			})
+			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
+				transitionedPrimaryButton(locales.In(a.language()).Start()).Disabled(func() bool {
+					a.busyRev.Get()
+					a.coreRev.Get()
+					return a.busy["core-start"] || a.busy["core-stop"] || a.busy["remote-profile-restart"] || a.busy["cpu-core-detection"] || a.coreState.Phase == "running" || a.closing.Get()
+				}).OnClick(func() { a.startCore(false) })
+				transitionedButton(locales.In(a.language()).Stop()).Disabled(func() bool {
+					a.busyRev.Get()
+					a.coreRev.Get()
+					return a.busy["core-stop"] || a.coreState.Phase == "stopped" || a.coreState.Phase == ""
+				}).OnClick(a.stopCore)
+			})
+			a.label(locales.In(a.language()).OnlyChildProcessesStartedHereAreManagedQuitStopsTheCoreHidingKeepsItRunning())
+		})
+
+		a.coreManagementCard()
+
+		ui.Show(func() bool {
+			a.coreRev.Get()
+			return a.coreState.Output != ""
+		}, func() {
+			a.card(locales.In(a.language()).Logs(), func() {
+				ui.Text(func() string {
+					a.coreRev.Get()
+					return a.coreState.Output
+				}).Style(s.Font("monospace"), s.FontSize(11), s.MaxHeight(240)).Selectable()
 			})
 		})
 	})

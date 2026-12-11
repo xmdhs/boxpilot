@@ -14,10 +14,12 @@ import (
 )
 
 func (a *App) tools() {
-	a.pageTitle(locales.In(a.language()).Tools(), nil)
-	ui.Row().Style(s.Gap(10)).Children(func() {
-		transitionedButton(locales.In(a.language()).NetworkQuality()).OnClick(func() { a.tool.Set("quality") })
-		transitionedButton(locales.In(a.language()).StunTest()).OnClick(func() { a.tool.Set("stun") })
+	pageHeader(func() {
+		a.pageTitle(locales.In(a.language()).Tools(), nil)
+		ui.Row().Style(s.Gap(10)).Children(func() {
+			transitionedButton(locales.In(a.language()).NetworkQuality()).OnClick(func() { a.tool.Set("quality") })
+			transitionedButton(locales.In(a.language()).StunTest()).OnClick(func() { a.tool.Set("stun") })
+		})
 	})
 
 	runtimeValues := []string{"20", "30", "60"}
@@ -63,130 +65,128 @@ func (a *App) tools() {
 		outboundOption.Set(v)
 	})
 
-	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
-			a.card(locales.In(a.language()).TestConfiguration(), func() {
-				ui.Show(func() bool { return a.tool.Get() == "quality" }, func() {
-					a.field(locales.In(a.language()).ConfigurationURL(), func() {
-						ui.TextInput(a.toolURL).Key("quality-url").Style(s.Width(s.Fill)).Label(locales.In(a.language()).ConfigurationURL())
-					})
-					ui.Row().Style(s.Gap(16), s.Wrap(true)).Children(func() {
-						a.field(locales.In(a.language()).MaxRuntime(), func() {
-							transitionedSelect(runtimeOption, runtimeOptions).Style(s.Width(100)).OnChange(func() {
-								selected := runtimeOption.Peek()
-								for i, option := range runtimeOptions {
-									if selected == option {
-										a.toolRuntime = runtimeValues[i]
-										a.touchTools()
-										break
-									}
+	pageScroll(16, false, func() {
+		a.card(locales.In(a.language()).TestConfiguration(), func() {
+			ui.Show(func() bool { return a.tool.Get() == "quality" }, func() {
+				a.field(locales.In(a.language()).ConfigurationURL(), func() {
+					ui.TextInput(a.toolURL).Key("quality-url").Style(s.Width(s.Fill)).Label(locales.In(a.language()).ConfigurationURL())
+				})
+				ui.Row().Style(s.Gap(16), s.Wrap(true)).Children(func() {
+					a.field(locales.In(a.language()).MaxRuntime(), func() {
+						transitionedSelect(runtimeOption, runtimeOptions).Style(s.Width(100)).OnChange(func() {
+							selected := runtimeOption.Peek()
+							for i, option := range runtimeOptions {
+								if selected == option {
+									a.toolRuntime = runtimeValues[i]
+									a.touchTools()
+									break
 								}
-							})
-						})
-						transitionedCheckbox(a.toolSerial, locales.In(a.language()).Serial())
-						transitionedCheckbox(a.toolHTTP3, "HTTP/3")
-					})
-				}, func() {
-					a.field(locales.In(a.language()).Server(), func() {
-						ui.TextInput(a.toolServer).Key("stun-server").Style(s.Width(s.Fill)).Label(locales.In(a.language()).Server())
-					})
-				})
-
-				a.field(locales.In(a.language()).Outbound(), func() {
-					transitionedSelect(outboundOption, func() []string {
-						_, options := outboundOptionsFn(outboundsField.Get())
-						return options
-					}).Style(s.Width(s.Fill)).Label(locales.In(a.language()).Outbound()).OnChange(func() {
-						selected := outboundOption.Peek()
-						values, options := outboundOptionsFn(a.snapshot.Peek().Outbounds)
-						for i, option := range options {
-							if selected == option {
-								a.toolOutbound = values[i]
-								a.touchTools()
-								break
 							}
-						}
+						})
 					})
+					transitionedCheckbox(a.toolSerial, locales.In(a.language()).Serial())
+					transitionedCheckbox(a.toolHTTP3, "HTTP/3")
 				})
-
-				ui.Row().Style(s.Gap(10)).Children(func() {
-					transitionedPrimaryButton(locales.In(a.language()).StartTest()).Disabled(func() bool {
-						a.busyRev.Get()
-						return !a.connected.Get() || a.busy["tool"]
-					}).OnClick(a.startTool)
-					transitionedButton(locales.In(a.language()).CancelTest()).Disabled(func() bool {
-						a.busyRev.Get()
-						return !a.busy["tool"]
-					}).OnClick(func() {
-						if cancel := a.jobs["tool"]; cancel != nil {
-							cancel()
-						}
-					})
-					ui.Show(func() bool {
-						a.busyRev.Get()
-						return a.busy["tool"]
-					}, func() {
-						ui.Spinner()
-					})
+			}, func() {
+				a.field(locales.In(a.language()).Server(), func() {
+					ui.TextInput(a.toolServer).Key("stun-server").Style(s.Width(s.Fill)).Label(locales.In(a.language()).Server())
 				})
 			})
 
-			ui.Show(func() bool {
+			a.field(locales.In(a.language()).Outbound(), func() {
+				transitionedSelect(outboundOption, func() []string {
+					_, options := outboundOptionsFn(outboundsField.Get())
+					return options
+				}).Style(s.Width(s.Fill)).Label(locales.In(a.language()).Outbound()).OnChange(func() {
+					selected := outboundOption.Peek()
+					values, options := outboundOptionsFn(a.snapshot.Peek().Outbounds)
+					for i, option := range options {
+						if selected == option {
+							a.toolOutbound = values[i]
+							a.touchTools()
+							break
+						}
+					}
+				})
+			})
+
+			ui.Row().Style(s.Gap(10)).Children(func() {
+				transitionedPrimaryButton(locales.In(a.language()).StartTest()).Disabled(func() bool {
+					a.busyRev.Get()
+					return !a.connected.Get() || a.busy["tool"]
+				}).OnClick(a.startTool)
+				transitionedButton(locales.In(a.language()).CancelTest()).Disabled(func() bool {
+					a.busyRev.Get()
+					return !a.busy["tool"]
+				}).OnClick(func() {
+					if cancel := a.jobs["tool"]; cancel != nil {
+						cancel()
+					}
+				})
+				ui.Show(func() bool {
+					a.busyRev.Get()
+					return a.busy["tool"]
+				}, func() {
+					ui.Spinner()
+				})
+			})
+		})
+
+		ui.Show(func() bool {
+			a.toolsRev.Get()
+			return a.toolError != ""
+		}, func() {
+			ui.Text(func() string {
 				a.toolsRev.Get()
-				return a.toolError != ""
-			}, func() {
-				ui.Text(func() string {
+				return a.toolError
+			}).Style(s.TextColor(s.Palette.Danger)).Selectable()
+		})
+
+		ui.Show(func() bool {
+			a.toolsRev.Get()
+			return a.tool.Get() == "quality" && a.quality != nil
+		}, func() {
+			a.card(locales.In(a.language()).Results(), func() {
+				ui.Dynamic(func() {
 					a.toolsRev.Get()
-					return a.toolError
-				}).Style(s.TextColor(s.Palette.Danger)).Selectable()
-			})
-
-			ui.Show(func() bool {
-				a.toolsRev.Get()
-				return a.tool.Get() == "quality" && a.quality != nil
-			}, func() {
-				a.card(locales.In(a.language()).Results(), func() {
-					ui.Dynamic(func() {
-						a.toolsRev.Get()
-						p := a.quality
-						if p == nil {
-							return
-						}
-						a.line(locales.In(a.language()).IdleLatency(), fmt.Sprintf("%d ms", p.GetIdleLatencyMs()))
-						a.line(locales.In(a.language()).Download(), humanRate(p.GetDownloadCapacity()))
-						a.line(locales.In(a.language()).Upload(), humanRate(p.GetUploadCapacity()))
-						a.line(locales.In(a.language()).DownloadRPM(), fmt.Sprint(p.GetDownloadRPM()))
-						a.line(locales.In(a.language()).UploadRPM(), fmt.Sprint(p.GetUploadRPM()))
-						a.line(locales.In(a.language()).Elapsed(), fmt.Sprintf("%.1f s", float64(p.GetElapsedMs())/1000))
-						if p.GetError() != "" {
-							ui.Text(p.GetError()).Style(s.TextColor(s.Palette.Danger))
-						}
-					})
+					p := a.quality
+					if p == nil {
+						return
+					}
+					a.line(locales.In(a.language()).IdleLatency(), fmt.Sprintf("%d ms", p.GetIdleLatencyMs()))
+					a.line(locales.In(a.language()).Download(), humanRate(p.GetDownloadCapacity()))
+					a.line(locales.In(a.language()).Upload(), humanRate(p.GetUploadCapacity()))
+					a.line(locales.In(a.language()).DownloadRPM(), fmt.Sprint(p.GetDownloadRPM()))
+					a.line(locales.In(a.language()).UploadRPM(), fmt.Sprint(p.GetUploadRPM()))
+					a.line(locales.In(a.language()).Elapsed(), fmt.Sprintf("%.1f s", float64(p.GetElapsedMs())/1000))
+					if p.GetError() != "" {
+						ui.Text(p.GetError()).Style(s.TextColor(s.Palette.Danger))
+					}
 				})
 			})
+		})
 
-			ui.Show(func() bool {
-				a.toolsRev.Get()
-				return a.tool.Get() == "stun" && a.stun != nil
-			}, func() {
-				a.card(locales.In(a.language()).Results(), func() {
-					ui.Dynamic(func() {
-						a.toolsRev.Get()
-						p := a.stun
-						if p == nil {
-							return
-						}
-						a.line(locales.In(a.language()).ExternalAddress(), p.GetExternalAddr())
-						a.line(locales.In(a.language()).Latency(), fmt.Sprintf("%d ms", p.GetLatencyMs()))
-						a.line(locales.In(a.language()).NatMapping(), natName(p.GetNatMapping()))
-						a.line(locales.In(a.language()).NatFiltering(), natFilter(p.GetNatFiltering()))
-						if !p.GetNatTypeSupported() {
-							a.line(locales.In(a.language()).NatTypeDetection(), locales.In(a.language()).NotSupportedByServer())
-						}
-						if p.GetError() != "" {
-							ui.Text(p.GetError()).Style(s.TextColor(s.Palette.Danger))
-						}
-					})
+		ui.Show(func() bool {
+			a.toolsRev.Get()
+			return a.tool.Get() == "stun" && a.stun != nil
+		}, func() {
+			a.card(locales.In(a.language()).Results(), func() {
+				ui.Dynamic(func() {
+					a.toolsRev.Get()
+					p := a.stun
+					if p == nil {
+						return
+					}
+					a.line(locales.In(a.language()).ExternalAddress(), p.GetExternalAddr())
+					a.line(locales.In(a.language()).Latency(), fmt.Sprintf("%d ms", p.GetLatencyMs()))
+					a.line(locales.In(a.language()).NatMapping(), natName(p.GetNatMapping()))
+					a.line(locales.In(a.language()).NatFiltering(), natFilter(p.GetNatFiltering()))
+					if !p.GetNatTypeSupported() {
+						a.line(locales.In(a.language()).NatTypeDetection(), locales.In(a.language()).NotSupportedByServer())
+					}
+					if p.GetError() != "" {
+						ui.Text(p.GetError()).Style(s.TextColor(s.Palette.Danger))
+					}
 				})
 			})
 		})
