@@ -24,40 +24,15 @@ func (a *App) connections() {
 	filterField := a.settings.Field(func(st *storage.Settings) *string { return &st.ConnectionFilter })
 	sortField := a.settings.Field(func(st *storage.Settings) *string { return &st.ConnectionSort })
 
-	filterValues := []string{"active", "closed", "all"}
 	filterOptions := []string{locales.In(a.language()).Active(), locales.In(a.language()).Closed(), locales.In(a.language()).All()}
-	filterOption := ui.NewSignal(filterOptions[0])
-	ui.Watch(func() string {
-		filter := filterField.Get()
-		if filter == "" {
-			filter = "active"
-		}
-		for i, value := range filterValues {
-			if filter == value {
-				return filterOptions[i]
-			}
-		}
-		return filterOptions[0]
-	}, func(v, _ string) {
-		filterOption.Set(v)
+	filterOption, onFilterChange := bindOptionSelect(filterField.Get, "active", []string{"active", "closed", "all"}, filterOptions, func(val string) {
+		a.settings.Update(func(st *storage.Settings) { st.ConnectionFilter = val })
+		a.saveSettings()
 	})
-
-	sortValues := []string{"date", "traffic", "trafficTotal"}
 	sortOptions := []string{locales.In(a.language()).ByDate(), locales.In(a.language()).ByTraffic(), locales.In(a.language()).ByTrafficTotal()}
-	sortOption := ui.NewSignal(sortOptions[0])
-	ui.Watch(func() string {
-		sort := sortField.Get()
-		if sort == "" {
-			sort = "date"
-		}
-		for i, value := range sortValues {
-			if sort == value {
-				return sortOptions[i]
-			}
-		}
-		return sortOptions[0]
-	}, func(v, _ string) {
-		sortOption.Set(v)
+	sortOption, onSortChange := bindOptionSelect(sortField.Get, "date", []string{"date", "traffic", "trafficTotal"}, sortOptions, func(val string) {
+		a.settings.Update(func(st *storage.Settings) { st.ConnectionSort = val })
+		a.saveSettings()
 	})
 
 	narrow := ui.NewMemo(narrowPage)
@@ -80,28 +55,8 @@ func (a *App) connections() {
 			ui.Show(func() bool { return !narrow.Get() }, func() {
 				ui.SearchField(a.connectionQuery).Key("connection-query").Style(s.Grow(1), s.MinWidth(0)).Label(locales.In(a.language()).Search())
 			})
-			ui.Select(filterOption, filterOptions).Key("connection-filter").Style(s.Width(100), s.NoShrink(true)).Label(locales.In(a.language()).State()).OnChange(func() {
-				selected := filterOption.Peek()
-				for i, option := range filterOptions {
-					if selected == option {
-						val := filterValues[i]
-						a.settings.Update(func(st *storage.Settings) { st.ConnectionFilter = val })
-						a.saveSettings()
-						break
-					}
-				}
-			})
-			ui.Select(sortOption, sortOptions).Key("connection-sort").Style(s.Width(125), s.NoShrink(true)).Label(locales.In(a.language()).SortBy()).OnChange(func() {
-				selected := sortOption.Peek()
-				for i, option := range sortOptions {
-					if selected == option {
-						val := sortValues[i]
-						a.settings.Update(func(st *storage.Settings) { st.ConnectionSort = val })
-						a.saveSettings()
-						break
-					}
-				}
-			})
+			ui.Select(filterOption, filterOptions).Key("connection-filter").Style(s.Width(100), s.NoShrink(true)).Label(locales.In(a.language()).State()).OnChange(onFilterChange)
+			ui.Select(sortOption, sortOptions).Key("connection-sort").Style(s.Width(125), s.NoShrink(true)).Label(locales.In(a.language()).SortBy()).OnChange(onSortChange)
 		})
 
 		a.unsupported("connections")
@@ -289,4 +244,29 @@ func (a *App) connectionDetail(connsField *ui.Store[[]model.ConnectionRow], deta
 			})
 		})
 	})
+}
+
+func bindOptionSelect(get func() string, fallback string, values, labels []string, onSelect func(string)) (*ui.Signal[string], func()) {
+	sig := ui.NewSignal(labels[0])
+	ui.Watch(func() string {
+		cur := get()
+		if cur == "" {
+			cur = fallback
+		}
+		for i, v := range values {
+			if cur == v {
+				return labels[i]
+			}
+		}
+		return labels[0]
+	}, func(v, _ string) { sig.Set(v) })
+	return sig, func() {
+		selected := sig.Peek()
+		for i, label := range labels {
+			if selected == label {
+				onSelect(values[i])
+				return
+			}
+		}
+	}
 }

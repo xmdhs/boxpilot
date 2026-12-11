@@ -8,7 +8,6 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/xmdhs/boxpilot/internal/gen/daemon"
-	"github.com/xmdhs/boxpilot/internal/model"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -149,7 +148,7 @@ func (c *Client) Run(parent context.Context, publish func(Snapshot)) {
 		})
 		launch(streamCtx, scope, "connections", false, func(update func(func(*cache))) error {
 			// Delta-only updates from a new stream must never merge into old rows.
-			update(func(s *cache) { s.rows = map[string]model.ConnectionRow{} })
+			update(func(s *cache) { s.resetConnections() })
 			return consume(streamCtx, &daemon.SubscribeConnectionsRequest{Interval: int64(time.Second)}, c.rpc.SubscribeConnections, func(msg *daemon.ConnectionEvents) { update(func(s *cache) { s.connections(msg) }) })
 		})
 		launch(streamCtx, scope, "outbounds", false, func(update func(func(*cache))) error {
@@ -201,7 +200,7 @@ func (c *Client) Run(parent context.Context, publish func(Snapshot)) {
 				state.Outbounds = nil
 				state.Modes = nil
 				state.CurrentMode = ""
-				state.rows = map[string]model.ConnectionRow{}
+				state.resetConnections()
 				state.UploadHistory, state.DownloadHistory = nil, nil
 				for _, name := range []string{"status", "groups", "connections", "outbounds", "clashMode", "startedAt"} {
 					delete(state.StreamErrors, name)

@@ -2,8 +2,8 @@ package app
 
 import (
 	"context"
-	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
@@ -19,12 +19,22 @@ func (a *App) filterLogs(entries []model.LogEntry, paused bool, query, level str
 	}
 	result := make([]model.LogEntry, 0, len(entries))
 	q := strings.ToLower(query)
+	var scratch []byte
 	for _, e := range entries {
 		if level != "all" && e.Level.String() != level {
 			continue
 		}
-		if q != "" && !strings.Contains(strings.ToLower(plainLog(e.Message)), q) {
-			continue
+		if q != "" {
+			if !needsLogSanitize(e.Message) {
+				if !model.ContainsFold(e.Message, q) {
+					continue
+				}
+			} else {
+				scratch = appendPlainLog(scratch[:0], e.Message)
+				if !model.ContainsFoldBytes(scratch, q) {
+					continue
+				}
+			}
 		}
 		result = append(result, e)
 	}
@@ -152,8 +162,88 @@ type ansiRun struct {
 	bold  bool
 }
 
+var ansiBaseColors = [16]style.Color{
+	style.Hex("#666666"), style.Hex("#c25e64"), style.Hex("#5b9b73"), style.Hex("#b39848"),
+	style.Hex("#5c89c5"), style.Hex("#a17bb7"), style.Hex("#4f9da1"), style.Hex("#bbbbbb"),
+	style.Hex("#888888"), style.Hex("#e07b80"), style.Hex("#84bc96"), style.Hex("#d0bb78"),
+	style.Hex("#91b3e0"), style.Hex("#c0a1d2"), style.Hex("#82c0c4"), style.Hex("#eeeeee"),
+}
+
+func needsLogSanitize(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if c := text[i]; c < 32 && c != '\t' && c != '\n' {
+			return true
+		}
+	}
+	return false
+}
+
+// skipEscape advances past an ESC sequence starting at text[i] == 0x1b.
+// For CSI sequences, it returns params and command byte; otherwise ok is false.
+func skipEscape(text string, i int) (next int, params string, cmd byte, isCSI bool) {
+	i++
+	if i >= len(text) {
+		return i, "", 0, false
+	}
+	switch text[i] {
+	case '[':
+		i++
+		start := i
+		for i < len(text) && (text[i] < 0x40 || text[i] > 0x7e) {
+			i++
+		}
+		if i >= len(text) {
+			return i, "", 0, false
+		}
+		return i + 1, text[start:i], text[i], true
+	case ']':
+		i++
+		for i < len(text) {
+			if text[i] == 7 {
+				return i + 1, "", 0, false
+			}
+			if text[i] == 0x1b && i+1 < len(text) && text[i+1] == '\\' {
+				return i + 2, "", 0, false
+			}
+			i++
+		}
+		return i, "", 0, false
+	default:
+		return i + 1, "", 0, false
+	}
+}
+
+func parseSGRInt(s string) int {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
+}
+
+func nextSGRParam(params string, pos int) (int, int, bool) {
+	if pos > len(params) {
+		return 0, pos, false
+	}
+	sep := strings.IndexByte(params[pos:], ';')
+	if sep < 0 {
+		return parseSGRInt(params[pos:]), len(params) + 1, true
+	}
+	return parseSGRInt(params[pos : pos+sep]), pos + sep + 1, true
+}
+
 // 只解释 SGR 样式；丢弃 OSC/其他终端控制，不把服务端文本变成可执行链接。
 func parseLog(text string, defaultColor style.Color) []ansiRun {
+	if !needsLogSanitize(text) {
+		if text == "" {
+			return nil
+		}
+		return []ansiRun{{text, defaultColor, false}}
+	}
 	color := defaultColor
 	bold := false
 	var runs []ansiRun
@@ -167,80 +257,74 @@ func parseLog(text string, defaultColor style.Color) []ansiRun {
 	for i := 0; i < len(text); {
 		if text[i] == 0x1b {
 			flush()
-			i++
-			if i >= len(text) {
-				break
-			}
-			if text[i] == '[' {
-				i++
-				start := i
-				for i < len(text) && (text[i] < 0x40 || text[i] > 0x7e) {
-					i++
+			next, params, cmd, isCSI := skipEscape(text, i)
+			i = next
+			if isCSI && cmd == 'm' {
+				if params == "" {
+					color = defaultColor
+					bold = false
+					continue
 				}
-				if i >= len(text) {
-					break
-				}
-				params := text[start:i]
-				command := text[i]
-				i++
-				if command == 'm' {
-					if params == "" {
-						params = "0"
+				for pos := 0; pos <= len(params); {
+					v, nextPos, ok := nextSGRParam(params, pos)
+					if !ok {
+						break
 					}
-					parts := strings.Split(params, ";")
-					for j := 0; j < len(parts); j++ {
-						v, _ := strconv.Atoi(parts[j])
-						switch {
-						case v == 0:
-							color = defaultColor
-							bold = false
-						case v == 1:
-							bold = true
-						case v == 22:
-							bold = false
-						case v == 39:
-							color = defaultColor
-						case v >= 30 && v <= 37:
-							color = ansiColor(v - 30)
-						case v >= 90 && v <= 97:
-							color = ansiColor(v - 90 + 8)
-						case v == 38 && j+4 < len(parts) && parts[j+1] == "2":
-							r, _ := strconv.Atoi(parts[j+2])
-							g, _ := strconv.Atoi(parts[j+3])
-							bl, _ := strconv.Atoi(parts[j+4])
-							color = style.RGB(uint8(max(0, min(255, r))), uint8(max(0, min(255, g))), uint8(max(0, min(255, bl))))
-							j += 4
-						case v == 38 && j+2 < len(parts) && parts[j+1] == "5":
-							n, _ := strconv.Atoi(parts[j+2])
-							color = ansiColor(n)
-							j += 2
+					pos = nextPos
+					switch {
+					case v == 0:
+						color = defaultColor
+						bold = false
+					case v == 1:
+						bold = true
+					case v == 22:
+						bold = false
+					case v == 39:
+						color = defaultColor
+					case v >= 30 && v <= 37:
+						color = ansiColor(v - 30)
+					case v >= 90 && v <= 97:
+						color = ansiColor(v - 90 + 8)
+					case v == 38:
+						mode, p2, ok2 := nextSGRParam(params, pos)
+						if !ok2 {
+							break
+						}
+						if mode == 2 {
+							r, p3, ok3 := nextSGRParam(params, p2)
+							g, p4, ok4 := nextSGRParam(params, p3)
+							bl, p5, ok5 := nextSGRParam(params, p4)
+							if ok3 && ok4 && ok5 {
+								color = style.RGB(uint8(max(0, min(255, r))), uint8(max(0, min(255, g))), uint8(max(0, min(255, bl))))
+								pos = p5
+							}
+						} else if mode == 5 {
+							n, p3, ok3 := nextSGRParam(params, p2)
+							if ok3 {
+								color = ansiColor(n)
+								pos = p3
+							}
 						}
 					}
 				}
-				continue
 			}
-			if text[i] == ']' {
-				i++
-				for i < len(text) {
-					if text[i] == 7 {
-						i++
-						break
-					}
-					if text[i] == 0x1b && i+1 < len(text) && text[i+1] == '\\' {
-						i += 2
-						break
-					}
-					i++
-				}
-				continue
-			}
+			continue
+		}
+		if c := text[i]; c < 32 && c != '\t' && c != '\n' {
 			i++
 			continue
 		}
-		r, size := utf8.DecodeRuneInString(text[i:])
-		i += size
-		if r == '\t' || r == '\n' || r >= 32 {
-			b.WriteRune(r)
+		segStart := i
+		for i < len(text) {
+			if c := text[i]; c < 32 && c != '\t' && c != '\n' {
+				break
+			}
+			i++
+		}
+		if b.Len() == 0 && (i == len(text) || text[i] == 0x1b) {
+			runs = append(runs, ansiRun{text[segStart:i], color, bold})
+		} else {
+			b.WriteString(text[segStart:i])
 		}
 	}
 	flush()
@@ -248,12 +332,11 @@ func parseLog(text string, defaultColor style.Color) []ansiRun {
 }
 
 func ansiColor(n int) style.Color {
-	base := []string{"#666666", "#c25e64", "#5b9b73", "#b39848", "#5c89c5", "#a17bb7", "#4f9da1", "#bbbbbb", "#888888", "#e07b80", "#84bc96", "#d0bb78", "#91b3e0", "#c0a1d2", "#82c0c4", "#eeeeee"}
 	if n < 0 {
 		n = 0
 	}
 	if n < 16 {
-		return style.Hex(base[n])
+		return ansiBaseColors[n]
 	}
 	if n >= 232 {
 		v := uint8(min(255, 8+(n-232)*10))
@@ -269,49 +352,113 @@ func ansiColor(n int) style.Color {
 	return style.RGB(v(n/36), v(n/6%6), v(n%6))
 }
 
-func plainLog(text string) string {
-	var b strings.Builder
-	for _, r := range parseLog(text, style.Color{}) {
-		b.WriteString(r.text)
+func appendPlainLog(dst []byte, text string) []byte {
+	for i := 0; i < len(text); {
+		if text[i] == 0x1b {
+			i, _, _, _ = skipEscape(text, i)
+			continue
+		}
+		if c := text[i]; c < 32 && c != '\t' && c != '\n' {
+			i++
+			continue
+		}
+		segStart := i
+		for i < len(text) {
+			if c := text[i]; c < 32 && c != '\t' && c != '\n' {
+				break
+			}
+			i++
+		}
+		dst = append(dst, text[segStart:i]...)
 	}
-	return b.String()
+	return dst
+}
+
+func plainLog(text string) string {
+	if !needsLogSanitize(text) {
+		return text
+	}
+	return string(appendPlainLog(make([]byte, 0, len(text)), text))
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *App) logSpans(text, query string) []ui.Span {
-	var spans []ui.Span
-	needle := []rune(query)
-	for _, run := range parseLog(text, style.Palette.Text) {
-		runes := []rune(run.text)
-		weight := 400
+	runs := parseLog(text, style.Palette.Text)
+	if len(runs) == 0 {
+		return nil
+	}
+	spans := make([]ui.Span, 0, len(runs))
+	asciiQuery := query != "" && isASCIIString(query)
+	var lowerQuery string
+	var lowerNeedle []rune
+	if asciiQuery {
+		lowerQuery = strings.ToLower(query)
+	} else if query != "" {
+		lowerNeedle = []rune(strings.ToLower(query))
+	}
+	for _, run := range runs {
+		weight := style.Weight(400)
 		if run.bold {
-			weight = 600
+			weight = style.Weight(600)
 		}
-		add := func(s string, highlight bool) {
-			if s == "" {
-				return
+		normalStyle := style.Of(style.TextColor(run.color), style.FontWeight(weight))
+		if query == "" {
+			if run.text != "" {
+				spans = append(spans, ui.Span{Text: run.text, Style: normalStyle})
 			}
-			attrs := []style.Attr{style.TextColor(run.color), style.FontWeight(style.Weight(weight))}
-			if highlight {
-				attrs = append(attrs, style.Background(style.Palette.Accent.Alpha(.22)), style.Radius(2))
-			}
-			spans = append(spans, ui.Span{Text: s, Style: style.Of(attrs...)})
-		}
-		if len(needle) == 0 {
-			add(run.text, false)
 			continue
 		}
+		hlStyle := style.Of(style.TextColor(run.color), style.FontWeight(weight), style.Background(style.Palette.Accent.Alpha(.22)), style.Radius(2))
+		if asciiQuery {
+			s := run.text
+			for len(s) > 0 {
+				idx := model.IndexFoldASCII(s, lowerQuery)
+				if idx < 0 {
+					spans = append(spans, ui.Span{Text: s, Style: normalStyle})
+					break
+				}
+				if idx > 0 {
+					spans = append(spans, ui.Span{Text: s[:idx], Style: normalStyle})
+				}
+				end := idx + len(lowerQuery)
+				spans = append(spans, ui.Span{Text: s[idx:end], Style: hlStyle})
+				s = s[end:]
+			}
+			continue
+		}
+		runes := []rune(run.text)
 		start := 0
-		for i := 0; i+len(needle) <= len(runes); {
-			if strings.EqualFold(string(runes[i:i+len(needle)]), query) {
-				add(string(runes[start:i]), false)
-				add(string(runes[i:i+len(needle)]), true)
-				i += len(needle)
+		nLen := len(lowerNeedle)
+		for i := 0; i+nLen <= len(runes); {
+			matched := true
+			for j := range nLen {
+				if unicode.ToLower(runes[i+j]) != lowerNeedle[j] {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				if i > start {
+					spans = append(spans, ui.Span{Text: string(runes[start:i]), Style: normalStyle})
+				}
+				spans = append(spans, ui.Span{Text: string(runes[i : i+nLen]), Style: hlStyle})
+				i += nLen
 				start = i
 			} else {
 				i++
 			}
 		}
-		add(string(runes[start:]), false)
+		if start < len(runes) {
+			spans = append(spans, ui.Span{Text: string(runes[start:]), Style: normalStyle})
+		}
 	}
 	return spans
 }

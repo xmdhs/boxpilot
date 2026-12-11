@@ -2,13 +2,13 @@ package api
 
 import (
 	"cmp"
+	"maps"
 	"math"
 	"slices"
 	"time"
 
 	"github.com/xmdhs/boxpilot/internal/gen/daemon"
 	"github.com/xmdhs/boxpilot/internal/model"
-	"google.golang.org/protobuf/proto"
 )
 
 const historyLimit = 30
@@ -18,39 +18,57 @@ const closedLimit = 1000
 type cache struct {
 	Snapshot
 	rows        map[string]model.ConnectionRow
+	closedCount int
+	sortedIDs   []string
+	idsDirty    bool
 	logSequence uint64
 }
 
 func newCache() *cache {
 	return &cache{Snapshot: Snapshot{Phase: "connecting", StreamErrors: map[string]string{}}, rows: map[string]model.ConnectionRow{}}
 }
+
+func (s *cache) resetConnections() {
+	clear(s.rows)
+	s.closedCount = 0
+	s.sortedIDs = s.sortedIDs[:0]
+	s.idsDirty = false
+}
+
 func positive(n int64) uint64 {
 	if n <= 0 {
 		return 0
 	}
 	return uint64(n)
 }
+
 func add(a, b uint64) uint64 {
 	if math.MaxUint64-a < b {
 		return math.MaxUint64
 	}
 	return a + b
 }
+
 func (s *cache) status(msg *daemon.Status) {
 	s.Status = msg
 	s.UploadHistory = appendHistory(s.UploadHistory, float64(positive(msg.Uplink)))
 	s.DownloadHistory = appendHistory(s.DownloadHistory, float64(positive(msg.Downlink)))
 }
+
 func appendHistory(history []float64, value float64) []float64 {
-	history = append(history, value)
-	if len(history) > historyLimit {
-		history = history[len(history)-historyLimit:]
+	if len(history) < historyLimit {
+		return append(history, value)
 	}
+	copy(history, history[len(history)-historyLimit+1:])
+	history = history[:historyLimit]
+	history[historyLimit-1] = value
 	return history
 }
+
 func (s *cache) logs(msg *daemon.Log) {
 	if msg.Reset_ {
-		s.Logs = nil
+		clear(s.Logs)
+		s.Logs = s.Logs[:0]
 	}
 	for _, entry := range msg.Messages {
 		if entry == nil {
@@ -60,12 +78,16 @@ func (s *cache) logs(msg *daemon.Log) {
 		s.Logs = append(s.Logs, model.LogEntry{ID: s.logSequence, Level: entry.Level, Message: entry.Message})
 	}
 	if len(s.Logs) > logLimit {
-		s.Logs = slices.Clone(s.Logs[len(s.Logs)-logLimit:])
+		excess := len(s.Logs) - logLimit
+		copy(s.Logs, s.Logs[excess:])
+		clear(s.Logs[logLimit:])
+		s.Logs = s.Logs[:logLimit]
 	}
 }
+
 func (s *cache) connections(msg *daemon.ConnectionEvents) {
 	if msg.Reset_ {
-		s.rows = map[string]model.ConnectionRow{}
+		s.resetConnections()
 	}
 	for _, event := range msg.Events {
 		if event == nil {
@@ -79,6 +101,7 @@ func (s *cache) connections(msg *daemon.ConnectionEvents) {
 			continue
 		}
 		row, exists := s.rows[id]
+		oldClosed := row.ClosedAt
 		switch event.Type {
 		case daemon.ConnectionEventType_CONNECTION_EVENT_NEW:
 			if event.Connection == nil {
@@ -113,13 +136,25 @@ func (s *cache) connections(msg *daemon.ConnectionEvents) {
 		default:
 			continue
 		}
+		if exists && oldClosed != 0 {
+			s.closedCount--
+		}
+		if row.ClosedAt != 0 {
+			s.closedCount++
+		}
+		if !exists {
+			s.idsDirty = true
+		}
 		s.rows[id] = row
+	}
+	if s.closedCount <= closedLimit {
+		return
 	}
 	type closed struct {
 		id string
 		at int64
 	}
-	var entries []closed
+	entries := make([]closed, 0, s.closedCount)
 	for id, row := range s.rows {
 		if row.ClosedAt != 0 {
 			entries = append(entries, closed{id, row.ClosedAt})
@@ -134,45 +169,179 @@ func (s *cache) connections(msg *daemon.ConnectionEvents) {
 		})
 		for _, entry := range entries[:len(entries)-closedLimit] {
 			delete(s.rows, entry.id)
+			s.closedCount--
+			s.idsDirty = true
 		}
 	}
 }
 
-func clone[T proto.Message](msg T) T { return proto.Clone(msg).(T) }
-func cloneList[T proto.Message](messages []T) []T {
-	result := make([]T, len(messages))
-	for i, msg := range messages {
-		result[i] = clone(msg)
+func cloneServiceStatus(src *daemon.ServiceStatus) *daemon.ServiceStatus {
+	if src == nil {
+		return nil
 	}
-	return result
+	return &daemon.ServiceStatus{Status: src.Status, ErrorMessage: src.ErrorMessage}
+}
+
+func cloneStatus(src *daemon.Status) *daemon.Status {
+	if src == nil {
+		return nil
+	}
+	return &daemon.Status{
+		Memory:           src.Memory,
+		Goroutines:       src.Goroutines,
+		ConnectionsIn:    src.ConnectionsIn,
+		ConnectionsOut:   src.ConnectionsOut,
+		TrafficAvailable: src.TrafficAvailable,
+		Uplink:           src.Uplink,
+		Downlink:         src.Downlink,
+		UplinkTotal:      src.UplinkTotal,
+		DownlinkTotal:    src.DownlinkTotal,
+	}
+}
+
+func cloneGroupItems(src []*daemon.GroupItem) []*daemon.GroupItem {
+	if len(src) == 0 {
+		return nil
+	}
+	backing := make([]daemon.GroupItem, len(src))
+	out := make([]*daemon.GroupItem, len(src))
+	for i, item := range src {
+		if item == nil {
+			continue
+		}
+		backing[i] = daemon.GroupItem{
+			Tag:          item.Tag,
+			Type:         item.Type,
+			UrlTestTime:  item.UrlTestTime,
+			UrlTestDelay: item.UrlTestDelay,
+		}
+		out[i] = &backing[i]
+	}
+	return out
+}
+
+func cloneGroups(src []*daemon.Group) []*daemon.Group {
+	if len(src) == 0 {
+		return nil
+	}
+	backing := make([]daemon.Group, len(src))
+	out := make([]*daemon.Group, len(src))
+	for i, g := range src {
+		if g == nil {
+			continue
+		}
+		backing[i] = daemon.Group{
+			Tag:        g.Tag,
+			Type:       g.Type,
+			Selectable: g.Selectable,
+			Selected:   g.Selected,
+			IsExpand:   g.IsExpand,
+			Items:      cloneGroupItems(g.Items),
+		}
+		out[i] = &backing[i]
+	}
+	return out
 }
 
 // snapshot detaches every map, slice and protobuf, so callers can retain and
 // even mutate a published snapshot without racing with stream merges.
 func (s *cache) snapshot() Snapshot {
 	out := s.Snapshot
-	if s.ServiceStatus != nil {
-		out.ServiceStatus = clone(s.ServiceStatus)
-	}
-	if s.Status != nil {
-		out.Status = clone(s.Status)
-	}
+	out.ServiceStatus = cloneServiceStatus(s.ServiceStatus)
+	out.Status = cloneStatus(s.Status)
 	out.UploadHistory = slices.Clone(s.UploadHistory)
 	out.DownloadHistory = slices.Clone(s.DownloadHistory)
-	out.Groups = cloneList(s.Groups)
-	out.Outbounds = cloneList(s.Outbounds)
+	out.Groups = cloneGroups(s.Groups)
+	out.Outbounds = cloneGroupItems(s.Outbounds)
 	out.Modes = slices.Clone(s.Modes)
 	out.Logs = slices.Clone(s.Logs)
 	out.StreamErrors = make(map[string]string, len(s.StreamErrors))
-	for k, v := range s.StreamErrors {
-		out.StreamErrors[k] = v
+	maps.Copy(out.StreamErrors, s.StreamErrors)
+
+	n := len(s.rows)
+	if n == 0 {
+		out.Connections = []model.ConnectionRow{}
+		return out
 	}
-	out.Connections = make([]model.ConnectionRow, 0, len(s.rows))
-	for _, row := range s.rows {
-		row.Connection = clone(row.Connection)
-		out.Connections = append(out.Connections, row)
+	if s.idsDirty || len(s.sortedIDs) != n {
+		if cap(s.sortedIDs) < n {
+			s.sortedIDs = make([]string, 0, n)
+		} else {
+			s.sortedIDs = s.sortedIDs[:0]
+		}
+		for id := range s.rows {
+			s.sortedIDs = append(s.sortedIDs, id)
+		}
+		slices.Sort(s.sortedIDs)
+		s.idsDirty = false
 	}
-	// Map iteration must not make equal-date rows jump between publications.
-	slices.SortFunc(out.Connections, func(a, b model.ConnectionRow) int { return cmp.Compare(a.Connection.Id, b.Connection.Id) })
+
+	var procCount, chainCount int
+	for _, id := range s.sortedIDs {
+		if c := s.rows[id].Connection; c != nil {
+			if c.ProcessInfo != nil {
+				procCount++
+			}
+			chainCount += len(c.ChainList)
+		}
+	}
+	out.Connections = make([]model.ConnectionRow, n)
+	conns := make([]daemon.Connection, n)
+	var procs []daemon.ProcessInfo
+	if procCount > 0 {
+		procs = make([]daemon.ProcessInfo, procCount)
+	}
+	var chains []string
+	if chainCount > 0 {
+		chains = make([]string, chainCount)
+	}
+	pi, ci := 0, 0
+	for i, id := range s.sortedIDs {
+		row := s.rows[id]
+		if src := row.Connection; src != nil {
+			dst := &conns[i]
+			*dst = daemon.Connection{
+				Id:            src.Id,
+				Inbound:       src.Inbound,
+				InboundType:   src.InboundType,
+				IpVersion:     src.IpVersion,
+				Network:       src.Network,
+				Source:        src.Source,
+				Destination:   src.Destination,
+				Domain:        src.Domain,
+				Protocol:      src.Protocol,
+				User:          src.User,
+				FromOutbound:  src.FromOutbound,
+				CreatedAt:     src.CreatedAt,
+				ClosedAt:      src.ClosedAt,
+				Uplink:        src.Uplink,
+				Downlink:      src.Downlink,
+				UplinkTotal:   src.UplinkTotal,
+				DownlinkTotal: src.DownlinkTotal,
+				Rule:          src.Rule,
+				Outbound:      src.Outbound,
+				OutboundType:  src.OutboundType,
+			}
+			if len(src.ChainList) > 0 {
+				end := ci + len(src.ChainList)
+				copy(chains[ci:end], src.ChainList)
+				dst.ChainList = chains[ci:end:end]
+				ci = end
+			}
+			if src.ProcessInfo != nil {
+				procs[pi] = daemon.ProcessInfo{
+					ProcessId:    src.ProcessInfo.ProcessId,
+					UserId:       src.ProcessInfo.UserId,
+					UserName:     src.ProcessInfo.UserName,
+					ProcessPath:  src.ProcessInfo.ProcessPath,
+					PackageNames: slices.Clone(src.ProcessInfo.PackageNames),
+				}
+				dst.ProcessInfo = &procs[pi]
+				pi++
+			}
+			row.Connection = dst
+		}
+		out.Connections[i] = row
+	}
 	return out
 }
