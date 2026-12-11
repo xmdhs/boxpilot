@@ -15,7 +15,6 @@ import (
 	"github.com/xmdhs/boxpilot/internal/core"
 	"github.com/xmdhs/boxpilot/internal/desktop"
 	"github.com/xmdhs/boxpilot/internal/gen/daemon"
-	"github.com/xmdhs/boxpilot/internal/model"
 	"github.com/xmdhs/boxpilot/internal/storage"
 	"github.com/xmdhs/boxpilot/locales"
 	"google.golang.org/protobuf/proto"
@@ -33,102 +32,44 @@ func (e localizedCauseError) Unwrap() error { return e.cause }
 
 // App 的可见状态仅在主线程读写，worker 只传递独立结果。
 type App struct {
-	root                         string
-	settings                     *ui.Store[storage.Settings]
-	win                          *mygo.Window
-	dispatchMain                 func(func())
-	desktop                      *desktop.Controller
-	manager                      core.Controller
-	life                         context.Context
-	cancel                       context.CancelFunc
-	workers                      sync.WaitGroup
-	connected                    *ui.Signal[bool]
-	groupExpandRev               *ui.Signal[uint64]
-	coreRev                      *ui.Signal[uint64]
-	busyRev                      *ui.Signal[uint64]
-	toolsRev                     *ui.Signal[uint64]
-	dialogRev                    *ui.Signal[uint64]
-	closing                      *ui.Signal[bool]
-	cleaned                      bool
-	storageBlocked               *ui.Signal[bool]
-	page                         *ui.Signal[string]
-	compactMenu                  *ui.Signal[bool]
-	client                       *api.Client
-	activeServer                 *api.Server
-	traySuspended                bool
-	connectionCancel             context.CancelFunc
-	connectionContext            context.Context
-	generation                   uint64
-	snapshot                     *ui.Store[api.Snapshot]
-	groupExpandOverrides         map[string]groupExpandOverride
-	secretCache                  map[string]string
-	busy                         map[string]bool
-	jobs                         map[string]context.CancelFunc
-	errorText                    string
-	errorOpen                    *ui.Signal[bool]
-	confirmOpen                  *ui.Signal[bool]
-	confirmTitle, confirmMessage string
-	confirmButtonText            string
-	confirmAction                func()
-	palette                      palette
+	root            string
+	settings        *ui.Store[storage.Settings]
+	win             *mygo.Window
+	dispatchMain    func(func())
+	desktop         *desktop.Controller
+	manager         core.Controller
+	life            context.Context
+	cancel          context.CancelFunc
+	workers         sync.WaitGroup
+	closing         *ui.Signal[bool]
+	cleaned         bool
+	storageBlocked  *ui.Signal[bool]
+	pendingOpenURLs []string
+	palette         palette
 
-	serverDialog         *ui.Signal[bool]
-	serverID             *ui.Signal[string]
-	serverName           *ui.Signal[string]
-	serverURL            *ui.Signal[string]
-	serverSecret         *ui.Signal[string]
-	serverRemember       *ui.Signal[string]
-	serverHTTPConsent    *ui.Signal[bool]
-	serverFileConsent    *ui.Signal[bool]
-	serverSecretRequired bool
-	serverLoading        *ui.Signal[bool]
-	serverFormRevision   uint64
-	connectionQuery      *ui.Signal[string]
-	detailID             *ui.Signal[string]
-	logsQuery            *ui.Signal[string]
-	logLevel             *ui.Signal[string]
-	logsPaused           *ui.Signal[bool]
-	frozenLogs           []model.LogEntry
-	cardDialog           *ui.Signal[bool]
+	client               *api.Client
+	activeServer         *api.Server
+	traySuspended        bool
+	connectionCancel     context.CancelFunc
+	connectionContext    context.Context
+	generation           uint64
+	connected            *ui.Signal[bool]
+	snapshot             *ui.Store[api.Snapshot]
+	groupExpandRev       *ui.Signal[uint64]
+	groupExpandOverrides map[string]groupExpandOverride
+	secretCache          map[string]string
+	busy                 map[string]bool
+	busyRev              *ui.Signal[uint64]
+	jobs                 map[string]context.CancelFunc
 
-	tool         *ui.Signal[string]
-	toolURL      *ui.Signal[string]
-	toolServer   *ui.Signal[string]
-	toolOutbound string
-	toolRuntime  string
-	toolSerial   *ui.Signal[bool]
-	toolHTTP3    *ui.Signal[bool]
-	quality      *daemon.NetworkQualityTestProgress
-	stun         *daemon.STUNTestProgress
-	toolError    string
-
-	installed                 []core.Installed
-	profiles                  []core.Profile
-	releases                  []core.Release
-	releaseChoice             *ui.Signal[string]
-	releaseChannel            string
-	coreState                 core.State
-	coreProfileID             string
-	coreAPIReplace            bool
-	cpuCoreGroups             []core.CPUCoreGroup
-	cpuCoreChoice             string
-	downloadDone              int64
-	downloadTotal             int64
-	profileEditor             *ui.Signal[bool]
-	profileID                 string
-	profileName               *ui.Signal[string]
-	profileContent            *ui.Signal[string]
-	profileType               string
-	profileRemoteURL          *ui.Signal[string]
-	profileAutoUpdate         *ui.Signal[bool]
-	profileAutoUpdateInterval *ui.Signal[string]
-	profileLastUpdated        time.Time
-	pendingOpenURLs           []string
-	profileDirty              bool
-	coreManagerOpen           *ui.Signal[bool]
-	externalBinary            *ui.Signal[string]
-	configImportPath          string
-	customAccent              string
+	page            *ui.Signal[string]
+	connectionQuery *ui.Signal[string]
+	logState        logViewState
+	dialog          dialogState
+	server          serverEditorState
+	profile         profileEditorState
+	toolState       toolState
+	core            coreManagerState
 }
 
 func New(root string, s storage.Settings) *App {
@@ -136,65 +77,29 @@ func New(root string, s storage.Settings) *App {
 		s = storage.Defaults()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &App{
-		root:                      root,
-		settings:                  ui.NewStore(s),
-		life:                      ctx,
-		cancel:                    cancel,
-		connected:                 ui.NewSignal(false),
-		groupExpandRev:            ui.NewSignal(uint64(0)),
-		snapshot:                  ui.NewStore(api.Snapshot{}),
-		coreRev:                   ui.NewSignal(uint64(0)),
-		busyRev:                   ui.NewSignal(uint64(0)),
-		toolsRev:                  ui.NewSignal(uint64(0)),
-		dialogRev:                 ui.NewSignal(uint64(0)),
-		closing:                   ui.NewSignal(false),
-		storageBlocked:            ui.NewSignal(false),
-		serverID:                  ui.NewSignal(""),
-		serverLoading:             ui.NewSignal(false),
-		page:                      ui.NewSignal("overview"),
-		compactMenu:               ui.NewSignal(false),
-		secretCache:               map[string]string{},
-		busy:                      map[string]bool{},
-		jobs:                      map[string]context.CancelFunc{},
-		errorOpen:                 ui.NewSignal(false),
-		confirmOpen:               ui.NewSignal(false),
-		serverDialog:              ui.NewSignal(false),
-		serverName:                ui.NewSignal(""),
-		serverURL:                 ui.NewSignal(""),
-		serverSecret:              ui.NewSignal(""),
-		serverRemember:            ui.NewSignal("session"),
-		serverHTTPConsent:         ui.NewSignal(false),
-		serverFileConsent:         ui.NewSignal(false),
-		connectionQuery:           ui.NewSignal(""),
-		detailID:                  ui.NewSignal(""),
-		logsQuery:                 ui.NewSignal(""),
-		logLevel:                  ui.NewSignal("all"),
-		logsPaused:                ui.NewSignal(false),
-		cardDialog:                ui.NewSignal(false),
-		tool:                      ui.NewSignal("quality"),
-		toolURL:                   ui.NewSignal("https://mensura.cdn-apple.com/api/v1/gm/config"),
-		toolServer:                ui.NewSignal("stun.voipgate.com:3478"),
-		toolRuntime:               "20",
-		toolSerial:                ui.NewSignal(false),
-		toolHTTP3:                 ui.NewSignal(false),
-		releaseChoice:             ui.NewSignal(""),
-		releaseChannel:            "stable",
-		profileEditor:             ui.NewSignal(false),
-		profileName:               ui.NewSignal(""),
-		profileContent:            ui.NewSignal(""),
-		profileRemoteURL:          ui.NewSignal(""),
-		profileAutoUpdate:         ui.NewSignal(false),
-		profileAutoUpdateInterval: ui.NewSignal(""),
-		coreManagerOpen:           ui.NewSignal(s.CorePath == ""),
-		externalBinary:            ui.NewSignal(""),
-		customAccent:              s.Accent,
-		cpuCoreChoice:             s.CPUCoreChoice,
+	return &App{
+		root:            root,
+		settings:        ui.NewStore(s),
+		life:            ctx,
+		cancel:          cancel,
+		connected:       ui.NewSignal(false),
+		groupExpandRev:  ui.NewSignal(uint64(0)),
+		snapshot:        ui.NewStore(api.Snapshot{}),
+		busyRev:         ui.NewSignal(uint64(0)),
+		closing:         ui.NewSignal(false),
+		storageBlocked:  ui.NewSignal(false),
+		page:            ui.NewSignal("overview"),
+		connectionQuery: ui.NewSignal(""),
+		secretCache:     map[string]string{},
+		busy:            map[string]bool{},
+		jobs:            map[string]context.CancelFunc{},
+		logState:        newLogViewState(),
+		dialog:          newDialogState(),
+		server:          newServerEditorState(),
+		profile:         newProfileEditorState(),
+		toolState:       newToolState(),
+		core:            newCoreManagerState(s),
 	}
-	if a.cpuCoreChoice == "" {
-		a.cpuCoreChoice = "auto"
-	}
-	return a
 }
 
 func bumpSignal(sig *ui.Signal[uint64]) {
@@ -204,16 +109,16 @@ func bumpSignal(sig *ui.Signal[uint64]) {
 }
 
 func (a *App) touchGroupExpand() { bumpSignal(a.groupExpandRev) }
-func (a *App) touchCore()        { bumpSignal(a.coreRev) }
+func (a *App) touchCore()        { bumpSignal(a.core.rev) }
 func (a *App) touchBusy()        { bumpSignal(a.busyRev) }
-func (a *App) touchTools()       { bumpSignal(a.toolsRev) }
-func (a *App) touchDialog()      { bumpSignal(a.dialogRev) }
+func (a *App) touchTools()       { bumpSignal(a.toolState.rev) }
+func (a *App) touchDialog()      { bumpSignal(a.dialog.rev) }
 
 func (a *App) Open(loadErr error) {
 	a.win = mygo.NewWindow(mygo.WindowOptions{Title: "BoxPilot", Width: 1140, Height: 780, MinWidth: 480, MinHeight: 460, StateKey: "main", BackgroundColor: "light-dark(#fafafa, #1e1e1e)", Content: ui.View(a.view)})
 	a.desktop = desktop.New(a.win, desktop.Callbacks{
 		EnsureWindow: a.ensureWindow, DestroyWindow: a.destroyWindowForTray, Quit: mygo.App.Quit,
-		ToggleCore: a.toggleCore, CoreRunning: func() bool { return a.coreState.Phase == "running" },
+		ToggleCore: a.toggleCore, CoreRunning: func() bool { return a.core.state.Phase == "running" },
 		LocalActive: func() bool {
 			id := a.settings.Peek().ActiveID
 			return id == localID || id == ""
@@ -221,14 +126,14 @@ func (a *App) Open(loadErr error) {
 		ActiveName: a.activeName, Status: a.phaseLabel,
 		Profiles: func() []desktop.MenuProfile {
 			profileID := a.settings.Peek().ProfileID
-			profiles := make([]desktop.MenuProfile, 0, len(a.profiles))
-			for _, p := range a.profiles {
+			profiles := make([]desktop.MenuProfile, 0, len(a.core.profiles))
+			for _, p := range a.core.profiles {
 				profiles = append(profiles, desktop.MenuProfile{ID: p.ID, Name: p.Name, Selected: p.ID == profileID})
 			}
 			return profiles
 		},
 		SelectProfile: func(id string) {
-			for _, p := range a.profiles {
+			for _, p := range a.core.profiles {
 				if p.ID == id {
 					a.selectProfile(p)
 					return
@@ -281,7 +186,7 @@ func (a *App) Open(loadErr error) {
 func (a *App) replaceCoreController() {
 	publish := func(s core.State) {
 		a.post(func() {
-			a.coreState = s
+			a.core.state = s
 			a.touchCore()
 			if a.desktop != nil {
 				a.desktop.RefreshMenu()
@@ -310,7 +215,7 @@ func (a *App) replaceCoreController() {
 	} else {
 		a.manager = core.NewManager(a.root, publish)
 	}
-	a.coreState = a.manager.State()
+	a.core.state = a.manager.State()
 	a.touchCore()
 }
 
@@ -325,7 +230,7 @@ func (a *App) ensureWindow() {
 	if a.desktop != nil {
 		a.desktop.AttachWindow(a.win)
 	}
-	a.coreState = a.manager.State()
+	a.core.state = a.manager.State()
 	a.touchCore()
 	a.resumeConnectionFromTray()
 }
@@ -534,9 +439,8 @@ func (a *App) suspendConnectionForTray() {
 		s.UploadHistory = nil
 		s.DownloadHistory = nil
 	})
-	a.detailID.Set("")
-	a.frozenLogs = nil
-	a.logsPaused.Set(false)
+	a.logState.frozen = nil
+	a.logState.paused.Set(false)
 }
 
 func (a *App) resumeConnectionFromTray() {
@@ -592,12 +496,11 @@ func (a *App) disconnect() {
 	a.snapshot.Set(api.Snapshot{})
 	a.groupExpandOverrides = nil
 	a.touchGroupExpand()
-	a.detailID.Set("")
-	a.frozenLogs = nil
-	a.logsPaused.Set(false)
-	a.quality = nil
-	a.stun = nil
-	a.toolError = ""
+	a.logState.frozen = nil
+	a.logState.paused.Set(false)
+	a.toolState.quality = nil
+	a.toolState.stun = nil
+	a.toolState.err = ""
 	a.touchTools()
 	if a.desktop != nil {
 		a.desktop.RefreshMenu()
@@ -660,8 +563,8 @@ func (a *App) activateWithNavigation(id string, navigateToCore bool) {
 	a.saveSettings()
 	if id == localID {
 		a.disconnect()
-		if a.coreState.Phase == "running" {
-			a.connect(api.Server{ID: id, URL: a.coreState.URL, Secret: a.coreState.Secret})
+		if a.core.state.Phase == "running" {
+			a.connect(api.Server{ID: id, URL: a.core.state.URL, Secret: a.core.state.Secret})
 		} else if navigateToCore {
 			a.page.Set("core")
 		}
@@ -674,7 +577,6 @@ func (a *App) activateWithNavigation(id string, navigateToCore bool) {
 			a.disconnect()
 			if !cached && s.Remember == "session" {
 				a.editServer(id)
-				a.serverSecretRequired = true
 				return
 			}
 			if cached {
@@ -714,9 +616,9 @@ func (a *App) fail(err error) {
 	if err == nil {
 		return
 	}
-	a.errorText = a.redactSensitive(err.Error())
+	a.dialog.errorText = a.redactSensitive(err.Error())
 	a.touchDialog()
-	a.errorOpen.Set(true)
+	a.dialog.errorOpen.Set(true)
 }
 
 func (a *App) redactSensitive(text string) string {
@@ -725,11 +627,13 @@ func (a *App) redactSensitive(text string) string {
 			text = strings.ReplaceAll(text, secret, "••••••")
 		}
 	}
-	if a.coreState.Secret != "" {
-		text = strings.ReplaceAll(text, a.coreState.Secret, "••••••")
+	if a.core.state.Secret != "" {
+		text = strings.ReplaceAll(text, a.core.state.Secret, "••••••")
 	}
-	if secret := a.serverSecret.Peek(); secret != "" {
-		text = strings.ReplaceAll(text, secret, "••••••")
+	if d := a.server.draft; d != nil {
+		if secret := d.secret.Peek(); secret != "" {
+			text = strings.ReplaceAll(text, secret, "••••••")
+		}
 	}
 	return text
 }
@@ -738,16 +642,16 @@ func (a *App) confirm(title, message string, action func()) {
 	a.confirmWithButton(title, message, locales.In(a.language()).Ok(), action)
 }
 func (a *App) confirmWithButton(title, message, button string, action func()) {
-	a.confirmTitle = title
-	a.confirmMessage = message
-	a.confirmButtonText = button
-	a.confirmAction = action
+	a.dialog.confirmTitle = title
+	a.dialog.confirmMessage = message
+	a.dialog.confirmButtonText = button
+	a.dialog.confirmAction = action
 	a.touchDialog()
-	a.confirmOpen.Set(true)
+	a.dialog.confirmOpen.Set(true)
 }
 func (a *App) confirmButtonLabel() string {
-	if a.confirmOpen.Peek() && a.confirmButtonText != "" {
-		return a.confirmButtonText
+	if a.dialog.confirmOpen.Peek() && a.dialog.confirmButtonText != "" {
+		return a.dialog.confirmButtonText
 	}
 	return locales.In(a.language()).Ok()
 }
@@ -870,7 +774,7 @@ func (a *App) refreshLocal() {
 		profiles, err = core.Profiles(a.root)
 		return err
 	}, func() {
-		a.installed, a.profiles = versions, profiles
+		a.core.installed, a.core.profiles = versions, profiles
 		a.touchCore()
 		a.updateDueRemoteProfiles()
 		if a.desktop != nil {
@@ -880,7 +784,7 @@ func (a *App) refreshLocal() {
 }
 func (a *App) selectedProfile() (core.Profile, bool) {
 	profileID := a.settings.Peek().ProfileID
-	for _, p := range a.profiles {
+	for _, p := range a.core.profiles {
 		if p.ID == profileID {
 			return p, true
 		}
@@ -888,7 +792,7 @@ func (a *App) selectedProfile() (core.Profile, bool) {
 	return core.Profile{}, false
 }
 func (a *App) toggleCore() {
-	if a.coreState.Phase == "running" || a.coreState.Phase == "starting" {
+	if a.core.state.Phase == "running" || a.core.state.Phase == "starting" {
 		a.stopCore()
 	} else {
 		a.startCore(false)
@@ -936,7 +840,7 @@ func (a *App) startCore(replace bool) {
 			locales.In(a.language()).CoreManagement(),
 			func() {
 				a.page.Set("core")
-				a.coreManagerOpen.Set(true)
+				a.core.managerOpen.Set(true)
 				a.checkReleases()
 			},
 		)
@@ -965,13 +869,13 @@ func (a *App) startCore(replace bool) {
 			}
 			return
 		}
-		a.coreProfileID, a.coreAPIReplace = p.ID, replace
+		a.core.profileID, a.core.apiReplace = p.ID, replace
 		a.coreStarted(manager.State(), selectionGeneration)
 	})
 }
 
 func (a *App) coreStarted(s core.State, selectionGeneration uint64) {
-	a.coreState = s
+	a.core.state = s
 	a.touchCore()
 	if s.Phase == "running" && a.settings.Peek().ActiveID == localID && a.generation == selectionGeneration {
 		a.connect(api.Server{ID: localID, URL: s.URL, Secret: s.Secret})

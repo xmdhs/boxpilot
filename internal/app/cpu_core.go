@@ -16,10 +16,10 @@ func (a *App) detectCPUCoreGroups() {
 		groups = core.CPUCoreGroups()
 		return nil
 	}, func() {
-		a.cpuCoreGroups = groups
+		a.core.cpuGroups = groups
 		a.touchCore()
-		if !includesCPUCoreChoice(groups, a.cpuCoreChoice) {
-			a.cpuCoreChoice = "auto"
+		if !includesCPUCoreChoice(groups, a.core.cpuChoice) {
+			a.core.cpuChoice = "auto"
 			a.settings.Update(func(st *storage.Settings) { st.CPUCoreChoice = "auto" })
 			a.saveSettings()
 		}
@@ -39,11 +39,11 @@ func includesCPUCoreChoice(groups []core.CPUCoreGroup, key string) bool {
 }
 
 func (a *App) selectedCPUSetIDs() ([]uint32, bool) {
-	if a.cpuCoreChoice == "auto" || len(a.cpuCoreGroups) == 0 {
+	if a.core.cpuChoice == "auto" || len(a.core.cpuGroups) == 0 {
 		return nil, true
 	}
-	for _, group := range a.cpuCoreGroups {
-		if group.Key == a.cpuCoreChoice {
+	for _, group := range a.core.cpuGroups {
+		if group.Key == a.core.cpuChoice {
 			return append([]uint32(nil), group.CPUSetIDs...), true
 		}
 	}

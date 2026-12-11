@@ -120,8 +120,8 @@ func (a *App) overview() {
 	disabledCardsField := a.settings.Field(func(s *storage.Settings) *[]string { return &s.DisabledCards })
 
 	ui.Show(func() bool {
-		a.coreRev.Get()
-		return (serversCount.Get() == 0 && len(a.profiles) == 0) || !a.connected.Get()
+		a.core.rev.Get()
+		return (serversCount.Get() == 0 && len(a.core.profiles) == 0) || !a.connected.Get()
 	}, func() {
 		pageScroll(pageGap, true, func() {
 			a.pageTitle(locales.In(a.language()).Overview(), nil)
@@ -256,24 +256,20 @@ func (a *App) overviewProfile() {
 	}, func() {
 		a.card(locales.In(a.language()).Profiles(), func() {
 			ui.Dynamic(func() {
-				a.coreRev.Get()
-				if len(a.profiles) == 0 {
+				a.core.rev.Get()
+				if len(a.core.profiles) == 0 {
 					a.label(locales.In(a.language()).NoProfilesYetCreateImportOrAddARemoteProfile())
 				}
-				for _, profile := range a.profiles {
+				for _, profile := range a.core.profiles {
 					a.profileRow(profile)
 				}
 			})
 			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Wrap(true)).Children(func() {
 				transitionedButton(locales.In(a.language()).NewProfile()).OnClick(func() {
-					a.profileID = ""
-					a.profileType = "local"
-					a.profileName.Set(locales.In(a.language()).NewProfile())
-					a.profileRemoteURL.Set("")
-					a.profileContent.Set(core.DefaultConfig())
-					a.profileDirty = false
-					a.touchCore()
-					a.profileEditor.Set(true)
+					d := newProfileDraft("local")
+					d.name.Set(locales.In(a.language()).NewProfile())
+					d.content.Set(core.DefaultConfig())
+					a.openProfileDraft(d)
 				})
 				transitionedButton(locales.In(a.language()).Remote()).OnClick(func() { a.newRemoteProfile("", "") })
 				transitionedButton(locales.In(a.language()).ImportFromFile()).OnClick(a.importProfile)
@@ -282,8 +278,8 @@ func (a *App) overviewProfile() {
 	})
 }
 
-func (a *App) cardManager() {
-	ui.DialogBase(a.cardDialog, func(back, panel ui.Element) {
+func (a *App) cardManager(open *ui.Signal[bool]) {
+	ui.DialogBase(open, func(back, panel ui.Element) {
 		animateDialog(back, panel)
 		back.Style(dialogBackdropStyle)
 		panel.Style(
@@ -350,7 +346,7 @@ func (a *App) cardManager() {
 				a.saveSettings()
 			})
 			ui.Spacer()
-			transitionedPrimaryButton(locales.In(a.language()).Done()).OnClick(func() { a.cardDialog.Set(false) })
+			transitionedPrimaryButton(locales.In(a.language()).Done()).OnClick(func() { open.Set(false) })
 		})
 	})
 }

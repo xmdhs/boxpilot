@@ -92,8 +92,7 @@ func (a *App) settingsView() {
 						if selected == option {
 							accentValue := accentValues[i]
 							if accentValue == "custom" {
-								a.customAccent = "#007aff"
-								accentValue = a.customAccent
+								accentValue = "#007aff"
 							}
 							a.settings.Update(func(s *storage.Settings) { s.Accent = accentValue })
 							a.saveSettings()
@@ -216,52 +215,59 @@ func (a *App) settingsView() {
 }
 
 func (a *App) editServer(id string) {
-	a.serverFormRevision++
-	revision := a.serverFormRevision
-	a.serverLoading.Set(false)
-	a.serverID.Set(id)
-	a.serverName.Set("")
-	a.serverURL.Set("http://127.0.0.1:9090")
-	a.serverSecret.Set("")
-	a.serverSecretRequired = false
-	a.serverRemember.Set("session")
-	a.serverHTTPConsent.Set(false)
-	a.serverFileConsent.Set(false)
+	a.server.seq++
+	revision := a.server.seq
+	d := newServerDraft(id)
+	a.server.draft = d
 	for _, s := range a.settings.Peek().Servers {
 		if s.ID == id {
-			a.serverName.Set(s.Name)
-			a.serverURL.Set(s.URL)
-			a.serverRemember.Set(s.Remember)
-			a.serverSecret.Set(a.secretCache[id])
-			a.serverFileConsent.Set(s.Remember == "file")
-			if a.serverSecret.Peek() == "" && s.Remember != "session" {
+			d.name.Set(s.Name)
+			d.url.Set(s.URL)
+			d.remember.Set(s.Remember)
+			d.secret.Set(a.secretCache[id])
+			d.fileConsent.Set(s.Remember == "file")
+			if d.secret.Peek() == "" && s.Remember != "session" {
 				server := s
 				var secret string
 				var loadErr error
-				a.serverLoading.Set(true)
+				d.loading.Set(true)
 				a.do(fmt.Sprintf("edit-credential-%d", revision), func(context.Context) error {
 					secret, loadErr = storage.LoadSecret(a.root, server.ID, server.Remember)
 					return nil
 				}, func() {
-					if a.serverDialog.Peek() && a.serverID.Peek() == server.ID && a.serverFormRevision == revision {
-						a.serverLoading.Set(false)
+					if a.server.open.Peek() && a.server.draft == d {
+						d.loading.Set(false)
 						if loadErr != nil {
 							a.fail(loadErr)
 							return
 						}
-						a.serverSecret.Set(secret)
+						d.secret.Set(secret)
 						a.secretCache[server.ID] = secret
 					}
 				})
 			}
 		}
 	}
-	a.serverDialog.Set(true)
+	a.server.open.Set(true)
+}
+
+func (a *App) closeServerForm() {
+	a.server.draft = nil
+	a.server.open.Set(false)
 }
 
 func (a *App) serverForm() {
 	c := ui.Current()
-	ui.DialogBase(a.serverDialog, func(back, panel ui.Element) {
+	ui.Watch(a.server.open.Get, func(open, prev bool) {
+		if prev && !open {
+			a.server.draft = nil
+		}
+	})
+	ui.DialogBase(a.server.open, func(back, panel ui.Element) {
+		d := a.server.draft
+		if d == nil {
+			return
+		}
 		animateDialog(back, panel)
 		back.Style(dialogBackdropStyle)
 		panel.Style(
@@ -277,7 +283,7 @@ func (a *App) serverForm() {
 			style.Gap(14),
 		)
 		ui.Text(func() string {
-			if a.serverID.Get() != "" {
+			if d.id.Get() != "" {
 				return locales.In(a.language()).EditServer()
 			}
 			return locales.In(a.language()).NewServer()
@@ -293,46 +299,46 @@ func (a *App) serverForm() {
 		).Label(locales.In(a.language()).ServerDetails()).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(14), style.Padding(0, scrollbarGutter, 0, 0), style.NoShrink(true)).Children(func() {
 				a.field(locales.In(a.language()).Name(), func() {
-					ui.TextInput(a.serverName).Style(style.Width(style.Fill)).Key("server-name").Label(locales.In(a.language()).Name())
+					ui.TextInput(d.name).Style(style.Width(style.Fill)).Key("server-name").Label(locales.In(a.language()).Name())
 				})
 				a.field(locales.In(a.language()).Url(), func() {
-					ui.TextInput(a.serverURL).Style(style.Width(style.Fill)).Key("server-url").Label(locales.In(a.language()).Url())
+					ui.TextInput(d.url).Style(style.Width(style.Fill)).Key("server-url").Label(locales.In(a.language()).Url())
 				})
 				a.field(locales.In(a.language()).Secret(), func() {
-					ui.TextInput(a.serverSecret).Password(true).Style(style.Width(style.Fill)).Key("server-secret").Disabled(a.serverLoading.Get).Label(locales.In(a.language()).Secret())
+					ui.TextInput(d.secret).Password(true).Style(style.Width(style.Fill)).Key("server-secret").Disabled(d.loading.Get).Label(locales.In(a.language()).Secret())
 				})
 				a.field(locales.In(a.language()).StorageMode(), func() {
-					transitionedSelect(a.serverRemember, []string{"session", "keychain", "file"}).Style(style.Width(style.Fill)).Label(locales.In(a.language()).StorageMode())
+					transitionedSelect(d.remember, []string{"session", "keychain", "file"}).Style(style.Width(style.Fill)).Label(locales.In(a.language()).StorageMode())
 				})
 				a.label(locales.In(a.language()).SessionThisSessionKeychainSystemCredentialStoreFilePlaintext()).Style(style.Width(style.Fill))
-				ui.Show(func() bool { return a.serverRemember.Get() == "file" }, func() {
-					transitionedCheckbox(a.serverFileConsent, locales.In(a.language()).IConsentToPlaintextStorageInAPrivateLocalFile()).Style(style.Width(style.Fill))
+				ui.Show(func() bool { return d.remember.Get() == "file" }, func() {
+					transitionedCheckbox(d.fileConsent, locales.In(a.language()).IConsentToPlaintextStorageInAPrivateLocalFile()).Style(style.Width(style.Fill))
 				})
-				ui.Show(func() bool { return insecureRemote(a.serverURL.Get()) }, func() {
+				ui.Show(func() bool { return insecureRemote(d.url.Get()) }, func() {
 					ui.Text(locales.In(a.language()).WarningHTTPMayExposeYourSecretToNetworkObservers()).Style(style.TextColor(colorBad), style.FontSize(12), style.Width(style.Fill))
-					transitionedCheckbox(a.serverHTTPConsent, locales.In(a.language()).IUnderstandAndAllowThisPlaintextConnection()).Style(style.Width(style.Fill))
+					transitionedCheckbox(d.httpConsent, locales.In(a.language()).IUnderstandAndAllowThisPlaintextConnection()).Style(style.Width(style.Fill))
 				})
 			})
 		})
 		// 分成两行，避免小窗口内测试连接、删除与保存操作互相挤压。
 		ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.NoShrink(true)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
-				ui.Show(func() bool { return a.serverID.Get() != "" }, func() {
+				ui.Show(func() bool { return d.id.Get() != "" }, func() {
 					transitionedButton(locales.In(a.language()).Delete()).Style(style.TextColor(colorBad)).OnClick(func() {
-						a.confirm(locales.In(a.language()).Delete(), a.serverName.Peek(), func() { a.deleteServer() })
+						a.confirm(locales.In(a.language()).Delete(), d.name.Peek(), func() { a.deleteServer() })
 					})
 				})
 				transitionedButton(locales.In(a.language()).TestConnection()).Disabled(func() bool {
 					a.busyRev.Get()
-					return a.busy["probe"] || insecureRemote(a.serverURL.Get()) && !a.serverHTTPConsent.Get()
+					return a.busy["probe"] || insecureRemote(d.url.Get()) && !d.httpConsent.Get()
 				}).OnClick(a.probeServer)
 			})
 			ui.Row().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 				ui.Spacer()
-				transitionedButton(locales.In(a.language()).Cancel()).OnClick(func() { a.serverDialog.Set(false) })
+				transitionedButton(locales.In(a.language()).Cancel()).OnClick(a.closeServerForm)
 				transitionedPrimaryButton(locales.In(a.language()).Save()).Disabled(func() bool {
 					a.busyRev.Get()
-					return a.busy["save-server"] || a.serverLoading.Get() || a.storageBlocked.Get()
+					return a.busy["save-server"] || d.loading.Get() || a.storageBlocked.Get()
 				}).OnClick(a.saveServer)
 			})
 		})
@@ -356,7 +362,11 @@ func insecureRemote(address string) bool {
 }
 
 func (a *App) formServer() (api.Server, error) {
-	address := tidy(a.serverURL.Peek())
+	d := a.server.draft
+	if d == nil {
+		return api.Server{}, errors.New(locales.In(a.language()).EnterAValidHttpSAPIURLWithoutUserInfoQueryOrFragment())
+	}
+	address := tidy(d.url.Peek())
 	if !strings.Contains(address, "://") {
 		address = "http://" + address
 	}
@@ -364,14 +374,14 @@ func (a *App) formServer() (api.Server, error) {
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
 		return api.Server{}, errors.New(locales.In(a.language()).EnterAValidHttpSAPIURLWithoutUserInfoQueryOrFragment())
 	}
-	if insecureRemote(address) && !a.serverHTTPConsent.Peek() {
+	if insecureRemote(address) && !d.httpConsent.Peek() {
 		return api.Server{}, errors.New(locales.In(a.language()).ConfirmThePlaintextConnectionWarningFirst())
 	}
-	name := tidy(a.serverName.Peek())
+	name := tidy(d.name.Peek())
 	if name == "" {
 		name = u.Host
 	}
-	return api.Server{ID: a.serverID.Peek(), Name: name, URL: strings.TrimRight(address, "/"), Secret: a.serverSecret.Peek()}, nil
+	return api.Server{ID: d.id.Peek(), Name: name, URL: strings.TrimRight(address, "/"), Secret: d.secret.Peek()}, nil
 }
 
 func (a *App) probeServer() {
@@ -394,7 +404,8 @@ func (a *App) probeServer() {
 }
 
 func (a *App) saveServer() {
-	if a.storageBlocked.Peek() || a.closing.Peek() {
+	d := a.server.draft
+	if d == nil || a.storageBlocked.Peek() || a.closing.Peek() {
 		return
 	}
 	server, err := a.formServer()
@@ -402,8 +413,8 @@ func (a *App) saveServer() {
 		a.fail(err)
 		return
 	}
-	mode := a.serverRemember.Peek()
-	if mode == "file" && !a.serverFileConsent.Peek() {
+	mode := d.remember.Peek()
+	if mode == "file" && !d.fileConsent.Peek() {
 		a.fail(errors.New(locales.In(a.language()).PlaintextCredentialStorageRequiresConsent()))
 		return
 	}
@@ -439,7 +450,7 @@ func (a *App) saveServer() {
 			}
 			st.Servers = next
 		})
-		a.serverDialog.Set(false)
+		a.closeServerForm()
 		// 直到落盘及旧凭据清理完成前，禁止再次迁移到可能被清理的存储。
 		a.busy["save-server"] = true
 		a.touchBusy()
@@ -466,10 +477,11 @@ func (a *App) saveServer() {
 }
 
 func (a *App) deleteServer() {
-	if a.busy["save-server"] || a.storageBlocked.Peek() || a.closing.Peek() {
+	d := a.server.draft
+	if d == nil || a.busy["save-server"] || a.storageBlocked.Peek() || a.closing.Peek() {
 		return
 	}
-	id := a.serverID.Peek()
+	id := d.id.Peek()
 	mode := "session"
 	for _, server := range a.settings.Peek().Servers {
 		if server.ID == id {
@@ -493,7 +505,7 @@ func (a *App) deleteServer() {
 			}
 		})
 		delete(a.secretCache, id)
-		a.serverDialog.Set(false)
+		a.closeServerForm()
 		if wasActive {
 			a.disconnect()
 		}

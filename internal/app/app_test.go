@@ -31,7 +31,7 @@ func fixture(t *testing.T) *App {
 	a.client = &api.Client{}
 	a.connected.Set(true)
 	a.snapshot.Set(api.Snapshot{Phase: "active", Version: "1.14.4", APIVersion: 4, StartedAt: time.Now().Add(-time.Hour).UnixMilli(), ServiceStatus: &daemon.ServiceStatus{Status: daemon.ServiceStatus_STARTED}, Status: &daemon.Status{Memory: 45 << 20, Goroutines: 42, ConnectionsIn: 12, ConnectionsOut: 8, TrafficAvailable: true, Uplink: 420000, Downlink: 3400000, UplinkTotal: 125000000, DownlinkTotal: 920000000}, UploadHistory: []float64{1, 4, 2, 8, 6, 10, 4}, DownloadHistory: []float64{8, 4, 6, 3, 8, 12, 9}, Modes: []string{"rule", "global", "direct"}, CurrentMode: "rule", Groups: []*daemon.Group{{Tag: "Proxy", Type: "selector", Selectable: true, Selected: "Tokyo", IsExpand: true, Items: []*daemon.GroupItem{{Tag: "Tokyo", Type: "shadowsocks", UrlTestDelay: 46}, {Tag: "Singapore", Type: "vless", UrlTestDelay: 82}, {Tag: "Direct", Type: "direct"}}}}, Connections: []model.ConnectionRow{{Connection: &daemon.Connection{Id: "connection-1", Network: "tcp", Domain: "example.com", Destination: "93.184.216.34:443", Inbound: "mixed-in", InboundType: "mixed", Outbound: "Tokyo", CreatedAt: time.Now().Add(-time.Minute).UnixMilli()}, UplinkRate: 2048, DownlinkRate: 4096, UplinkTotal: 8000, DownlinkTotal: 16000}}, Logs: []model.LogEntry{{ID: 1, Level: daemon.LogLevel_INFO, Message: "Started local API"}, {ID: 2, Level: daemon.LogLevel_WARN, Message: "\x1b[33m网络连接重试\x1b[0m"}}, StreamErrors: map[string]string{}})
-	a.coreState = core.State{Phase: "running", Version: "1.14.4", PID: 1234}
+	a.core.state = core.State{Phase: "running", Version: "1.14.4", PID: 1234}
 	return a
 }
 func TestAllNativePages(t *testing.T) {
@@ -71,11 +71,12 @@ func TestNavigationAndCompactMenu(t *testing.T) {
 	if err := tt.Click("Toggle navigation"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.compactMenu.Peek() {
+	if !tt.HasText("Quit") {
 		t.Fatal("compact navigation did not open")
 	}
 	tt.Key(0, ui.KeyEscape)
-	if a.compactMenu.Peek() {
+	tt.Advance(300 * time.Millisecond)
+	if tt.HasText("Quit") {
 		t.Fatal("Escape did not close navigation")
 	}
 }
@@ -95,11 +96,12 @@ func TestConnectionsSearchAndDetails(t *testing.T) {
 	if err := tt.Click("connection-1"); err != nil {
 		t.Fatal(err)
 	}
-	if a.detailID.Peek() != "connection-1" || !tt.HasText("Metadata") {
+	if !tt.HasText("Metadata") {
 		t.Fatal("connection detail not opened")
 	}
 	tt.Key(0, ui.KeyEscape)
-	if a.detailID.Peek() != "" {
+	tt.Advance(300 * time.Millisecond)
+	if tt.HasText("Metadata") {
 		t.Fatal("detail did not close")
 	}
 }
@@ -127,11 +129,11 @@ func TestLogPauseFreezesBoundedSnapshot(t *testing.T) {
 func TestServerConsent(t *testing.T) {
 	a := fixture(t)
 	a.editServer("")
-	a.serverURL.Set("http://192.168.1.2:9090/prefix")
+	a.server.draft.url.Set("http://192.168.1.2:9090/prefix")
 	if _, err := a.formServer(); err == nil {
 		t.Fatal("plaintext remote accepted without consent")
 	}
-	a.serverHTTPConsent.Set(true)
+	a.server.draft.httpConsent.Set(true)
 	s, err := a.formServer()
 	if err != nil {
 		t.Fatal(err)
@@ -139,8 +141,8 @@ func TestServerConsent(t *testing.T) {
 	if !strings.HasSuffix(s.URL, "/prefix") {
 		t.Fatal("base path discarded")
 	}
-	a.serverURL.Set("http://127.0.0.1:9090")
-	a.serverHTTPConsent.Set(false)
+	a.server.draft.url.Set("http://127.0.0.1:9090")
+	a.server.draft.httpConsent.Set(false)
 	if _, err = a.formServer(); err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +184,7 @@ func TestModalBackdropDimsWindow(t *testing.T) {
 	a := fixture(t)
 	tt := ui.NewTester(a.view, 1140, 780)
 	before, _, _, _ := tt.Image().At(10, 10).RGBA()
-	a.serverDialog.Set(true)
+	a.editServer("")
 	tt.Frame()
 	tt.Advance(200 * time.Millisecond)
 	after, _, _, _ := tt.Image().At(10, 10).RGBA()

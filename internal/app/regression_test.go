@@ -32,23 +32,23 @@ func TestStartingWithoutInstalledCoreOpensInstallationGuide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.profiles = []core.Profile{profile}
+	a.core.profiles = []core.Profile{profile}
 	a.settings.Update(func(s *storage.Settings) { s.ProfileID = profile.ID; s.CorePath = "" })
 	a.manager = core.NewManager(a.root, nil)
 	a.startCore(false)
-	if !a.confirmOpen.Peek() {
+	if !a.dialog.confirmOpen.Peek() {
 		t.Fatal("starting without a core did not show an installation prompt")
 	}
-	if !strings.Contains(a.confirmMessage, locales.In(a.language()).CoreIsNotInstalled()) ||
-		a.confirmButtonText != locales.In(a.language()).CoreManagement() {
-		t.Fatalf("installation prompt lacks guidance or navigation action: title=%q message=%q button=%q", a.confirmTitle, a.confirmMessage, a.confirmButtonText)
+	if !strings.Contains(a.dialog.confirmMessage, locales.In(a.language()).CoreIsNotInstalled()) ||
+		a.dialog.confirmButtonText != locales.In(a.language()).CoreManagement() {
+		t.Fatalf("installation prompt lacks guidance or navigation action: title=%q message=%q button=%q", a.dialog.confirmTitle, a.dialog.confirmMessage, a.dialog.confirmButtonText)
 	}
-	if a.confirmAction == nil {
+	if a.dialog.confirmAction == nil {
 		t.Fatal("installation prompt has no action")
 	}
-	a.confirmAction()
-	if a.page.Peek() != "core" || !a.coreManagerOpen.Peek() {
-		t.Fatalf("core installation controls not opened: page=%q open=%t", a.page.Peek(), a.coreManagerOpen.Peek())
+	a.dialog.confirmAction()
+	if a.page.Peek() != "core" || !a.core.managerOpen.Peek() {
+		t.Fatalf("core installation controls not opened: page=%q open=%t", a.page.Peek(), a.core.managerOpen.Peek())
 	}
 }
 
@@ -59,10 +59,10 @@ func TestCoreStartDisconnectsOldRemoteImmediately(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.profiles = []core.Profile{p}
+	a.core.profiles = []core.Profile{p}
 	a.settings.Update(func(s *storage.Settings) { s.ProfileID = p.ID; s.CorePath = "/nonexistent/boxpilot-test-sing-box" })
 	a.manager = core.NewManager(a.root, nil)
-	a.coreState = core.State{Phase: "stopped"}
+	a.core.state = core.State{Phase: "stopped"}
 	// The fixture drops main-thread callbacks because this test does not run a UI loop.
 	a.startCore(false)
 	if a.settings.Peek().ActiveID != localID || a.client != nil {
@@ -103,8 +103,8 @@ func TestDeleteServerUsesSavedSecretMode(t *testing.T) {
 	if err := storage.SaveSecret(a.root, "server-a", "stored-plaintext-test", "file"); err != nil {
 		t.Fatal(err)
 	}
-	a.serverID.Set("server-a")
-	a.serverRemember.Set("session")
+	a.server.draft = newServerDraft("server-a")
+	a.server.draft.remember.Set("session")
 	a.deleteServer()
 	a.workers.Wait()
 	if _, err := storage.LoadSecret(a.root, "server-a", "file"); !errors.Is(err, storage.ErrSecretNotFound) {
@@ -113,9 +113,9 @@ func TestDeleteServerUsesSavedSecretMode(t *testing.T) {
 }
 func TestCredentialLoadDisablesSecretEditing(t *testing.T) {
 	a := fixture(t)
-	a.serverDialog.Set(true)
-	a.serverLoading.Set(true)
-	a.serverSecret.Set("unchanged")
+	a.editServer("")
+	a.server.draft.loading.Set(true)
+	a.server.draft.secret.Set("unchanged")
 	tt := ui.NewTester(a.view, 1140, 780)
 	access, ok := tt.AccessByRole(ui.RoleTextField, "Secret")
 	if !ok || !access.Disabled {
@@ -124,15 +124,16 @@ func TestCredentialLoadDisablesSecretEditing(t *testing.T) {
 	if err := tt.Click("Secret"); err == nil {
 		tt.Type("new value")
 	}
-	if a.serverSecret.Peek() != "unchanged" {
+	if a.server.draft.secret.Peek() != "unchanged" {
 		t.Fatal("disabled secret field changed")
 	}
 }
 func TestSavingProfileLocksEditorAndCannotDismiss(t *testing.T) {
 	a := fixture(t)
-	a.profileEditor.Set(true)
-	a.profileName.Set("Config")
-	a.profileContent.Set(core.DefaultConfig())
+	d := newProfileDraft("local")
+	d.name.Set("Config")
+	d.content.Set(core.DefaultConfig())
+	a.openProfileDraft(d)
 	a.busy["save-profile"] = true
 	tt := ui.NewTester(a.view, 1140, 780)
 	for _, label := range []string{"Name", "Configuration"} {
@@ -142,31 +143,57 @@ func TestSavingProfileLocksEditorAndCannotDismiss(t *testing.T) {
 		}
 	}
 	tt.Key(0, ui.KeyEscape)
-	if !a.profileEditor.Peek() {
+	if !a.profile.open.Peek() {
 		t.Fatal("saving editor dismissed via Escape")
 	}
 	a.closeProfile()
-	if !a.profileEditor.Peek() {
+	if !a.profile.open.Peek() {
 		t.Fatal("saving editor dismissed via close action")
 	}
 }
 func TestUnsavedConfigurationConfirmationOnTop(t *testing.T) {
 	a := fixture(t)
-	a.profileEditor.Set(true)
-	a.profileDirty = true
-	a.profileName.Set("Config")
-	a.profileContent.Set(core.DefaultConfig())
+	d := newProfileDraft("local")
+	d.dirty = true
+	d.name.Set("Config")
+	d.content.Set(core.DefaultConfig())
+	a.openProfileDraft(d)
 	tt := ui.NewTester(a.view, 1140, 780)
 	if err := tt.Click("Close"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.confirmOpen.Peek() {
+	if !a.dialog.confirmOpen.Peek() {
 		t.Fatal("missing discard confirmation")
 	}
 	if err := tt.Click("Discard"); err != nil {
 		t.Fatal(err)
 	}
-	if a.profileEditor.Peek() || a.profileDirty {
+	if a.profile.open.Peek() || a.profile.draft != nil {
 		t.Fatal("discard did not close editor")
+	}
+}
+
+func TestDialogsReleaseDraftStateOnClose(t *testing.T) {
+	a := fixture(t)
+	tt := ui.NewTester(a.view, 1140, 780)
+
+	// 配置编辑器正常关闭后应释放 draft（包含大配置文本）。
+	d := newProfileDraft("local")
+	d.name.Set("Large")
+	d.content.Set(strings.Repeat("x", 1024))
+	a.openProfileDraft(d)
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	if a.profile.open.Peek() || a.profile.draft != nil {
+		t.Fatalf("profile draft retained after close: open=%t draft=%v", a.profile.open.Peek(), a.profile.draft)
+	}
+
+	// 服务器表单关闭后应释放 draft（包含临时密钥信号）。
+	a.editServer("")
+	a.server.draft.secret.Set("temp-secret")
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	if a.server.open.Peek() || a.server.draft != nil {
+		t.Fatalf("server draft retained after close: open=%t draft=%v", a.server.open.Peek(), a.server.draft)
 	}
 }

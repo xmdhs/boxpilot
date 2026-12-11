@@ -107,25 +107,30 @@ func TestAnimatedOverlaysRemainDismissible(t *testing.T) {
 				open := func() {
 					switch overlay {
 					case "navigation":
-						a.compactMenu.Set(true)
+						if err := tt.Click("Toggle navigation"); err != nil {
+							t.Fatalf("open navigation: %v", err)
+						}
 					case "connection":
 						a.page.Set("connections")
-						a.detailID.Set("connection-1")
+						tt.Frame()
+						if err := tt.Click("connection-1"); err != nil {
+							t.Fatalf("open connection detail: %v", err)
+						}
 					case "dialog":
-						a.errorText = "Test error"
+						a.dialog.errorText = "Test error"
 						a.touchDialog()
-						a.errorOpen.Set(true)
+						a.dialog.errorOpen.Set(true)
 					}
 					tt.Frame()
 				}
 				closed := func() bool {
 					switch overlay {
 					case "navigation":
-						return !a.compactMenu.Peek()
+						return !tt.HasText("Quit")
 					case "connection":
-						return a.detailID.Peek() == ""
+						return !tt.HasText("Metadata")
 					default:
-						return !a.errorOpen.Peek()
+						return !a.dialog.errorOpen.Peek()
 					}
 				}
 				// 入场尚未结束就关闭，再立即打开，确保旧动画不影响新一轮交互。
@@ -133,18 +138,18 @@ func TestAnimatedOverlaysRemainDismissible(t *testing.T) {
 					open()
 					tt.Advance(50 * time.Millisecond)
 					tt.Key(0, ui.KeyEscape)
+					tt.Advance(300 * time.Millisecond)
 					if !closed() {
 						t.Fatal("动画期间 Escape 未能关闭浮层")
 					}
 				}
-				tt.Advance(300 * time.Millisecond)
 				if _, ok := tt.AccessByRole(ui.RoleDialog, ""); ok {
 					t.Fatal("浮层关闭后仍在无障碍树中")
 				}
 				a.page.Set("settings")
 				tt.Frame()
-				if err := tt.Click("New Server"); err != nil || !a.serverDialog.Peek() {
-					t.Fatalf("退出动画阻挡了设置页操作：err=%v dialog=%t", err, a.serverDialog.Peek())
+				if err := tt.Click("New Server"); err != nil || !a.server.open.Peek() {
+					t.Fatalf("退出动画阻挡了设置页操作：err=%v dialog=%t", err, a.server.open.Peek())
 				}
 			})
 		}

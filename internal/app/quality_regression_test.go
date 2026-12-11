@@ -47,12 +47,13 @@ func TestPostDoesNotReadWindowOnWorker(t *testing.T) {
 func TestImportedProfileResetsRemoteEditor(t *testing.T) {
 	a := fixture(t)
 	a.newRemoteProfile("remote", "https://old.invalid/config")
-	a.profileLastUpdated = time.Now()
+	a.profile.draft.lastUpdated = time.Now()
 	a.openImportedProfile(`{"outbounds":[]}`)
-	if a.profileType != "local" || a.profileID != "" || a.profileRemoteURL.Peek() != "" || a.profileAutoUpdate.Peek() || a.profileAutoUpdateInterval.Peek() != "" || !a.profileLastUpdated.IsZero() {
+	d := a.profile.draft
+	if d == nil || d.typ != "local" || d.id != "" || d.remoteURL.Peek() != "" || d.autoUpdate.Peek() || d.autoUpdateInterval.Peek() != "" || !d.lastUpdated.IsZero() {
 		t.Fatal("local import retained remote metadata")
 	}
-	if !a.profileEditor.Peek() || !a.profileDirty || a.profileContent.Peek() != `{"outbounds":[]}` {
+	if !a.profile.open.Peek() || !d.dirty || d.content.Peek() != `{"outbounds":[]}` {
 		t.Fatal("imported content was not opened")
 	}
 }
@@ -73,12 +74,12 @@ func TestCredentialMigrationCommitAndClosing(t *testing.T) {
 			callbacks := make(chan func(), 16)
 			a.dispatchMain = func(fn func()) { callbacks <- fn }
 			t.Cleanup(func() { a.cancel(); a.workers.Wait(); a.flushSaves() })
-			a.serverID.Set("test-server")
-			a.serverName.Set("test")
-			a.serverURL.Set("http://127.0.0.1:9")
-			a.serverSecret.Set("new-secret")
-			a.serverRemember.Set(storage.RememberFile)
-			a.serverFileConsent.Set(true)
+			a.server.draft = newServerDraft("test-server")
+			a.server.draft.name.Set("test")
+			a.server.draft.url.Set("http://127.0.0.1:9")
+			a.server.draft.secret.Set("new-secret")
+			a.server.draft.remember.Set(storage.RememberFile)
+			a.server.draft.fileConsent.Set(true)
 			a.saveServer()
 			var callback func()
 			select {

@@ -33,12 +33,12 @@ func TestCredentialMigrationStaysBusyUntilCommit(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("save queue did not reach barrier")
 	}
-	a.serverID.Set("server")
-	a.serverName.Set("server")
-	a.serverURL.Set("http://127.0.0.1:9")
-	a.serverRemember.Set(storage.RememberFile)
-	a.serverFileConsent.Set(true)
-	a.serverSecret.Set("first")
+	a.server.draft = newServerDraft("server")
+	a.server.draft.name.Set("server")
+	a.server.draft.url.Set("http://127.0.0.1:9")
+	a.server.draft.remember.Set(storage.RememberFile)
+	a.server.draft.fileConsent.Set(true)
+	a.server.draft.secret.Set("first")
 	a.saveServer()
 	var callback func()
 	select {
@@ -53,8 +53,11 @@ func TestCredentialMigrationStaysBusyUntilCommit(t *testing.T) {
 		t.Fatal("migration unlocked before settings committed")
 	}
 	// 若允许第二次迁移，第一次清理旧存储可能误删第二次刚写入的密钥。
-	a.serverRemember.Set(storage.RememberSession)
-	a.serverSecret.Set("second")
+	a.server.draft = newServerDraft("server")
+	a.server.draft.name.Set("server")
+	a.server.draft.url.Set("http://127.0.0.1:9")
+	a.server.draft.remember.Set(storage.RememberSession)
+	a.server.draft.secret.Set("second")
 	a.saveServer()
 	a.workers.Wait()
 	if value, err := storage.LoadSecret(a.root, "server", storage.RememberFile); err != nil || value != "first" {

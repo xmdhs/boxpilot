@@ -15,6 +15,12 @@ import (
 )
 
 func (a *App) connections() {
+	detailID := ui.NewSignal("")
+	ui.Watch(a.connected.Get, func(ok, _ bool) {
+		if !ok {
+			detailID.Set("")
+		}
+	})
 	filterField := a.settings.Field(func(st *storage.Settings) *string { return &st.ConnectionFilter })
 	sortField := a.settings.Field(func(st *storage.Settings) *string { return &st.ConnectionSort })
 
@@ -155,7 +161,7 @@ func (a *App) connections() {
 				})
 			})
 		})
-		b.OnClick(func() { a.detailID.Set(conn.GetId()) })
+		b.OnClick(func() { detailID.Set(conn.GetId()) })
 	}).KeepOffset(true).Style(s.Grow(1), s.Width(s.Fill), s.Padding(0, pagePadding, pagePadding, pagePadding), s.Gap(8)).Key("connections-list")
 
 	ui.Show(func() bool { return len(rows.Get()) == 0 }, func() {
@@ -181,7 +187,7 @@ func (a *App) connections() {
 	})
 
 	ui.Show(func() bool {
-		id := a.detailID.Get()
+		id := detailID.Get()
 		if id == "" {
 			return false
 		}
@@ -192,11 +198,11 @@ func (a *App) connections() {
 		}
 		return false
 	}, func() {
-		a.connectionDetail(connsField)
+		a.connectionDetail(connsField, detailID)
 	})
 }
 
-func (a *App) connectionDetail(connsField *ui.Store[[]model.ConnectionRow]) {
+func (a *App) connectionDetail(connsField *ui.Store[[]model.ConnectionRow], detailID *ui.Signal[string]) {
 	size := ui.Current().Size()
 	ui.Overlay(func() {
 		back := ui.Row().Style(
@@ -206,7 +212,7 @@ func (a *App) connectionDetail(connsField *ui.Store[[]model.ConnectionRow]) {
 			s.Background(s.RGBA(0, 0, 0, .32)),
 			overlayTransition,
 		).Modal()
-		back.OverlayShortcut(0, ui.KeyEscape, func() { a.detailID.Set("") })
+		back.OverlayShortcut(0, ui.KeyEscape, func() { detailID.Set("") })
 		back.Children(func() {
 			panel := ui.Column().Style(
 				s.Width(func() s.Length {
@@ -220,15 +226,15 @@ func (a *App) connectionDetail(connsField *ui.Store[[]model.ConnectionRow]) {
 				s.Background(s.Palette.Background),
 				drawerTransition(24),
 			).Role(ui.RoleDialog).Label(locales.In(a.language()).Connection())
-			panel.OnPressOutside(func() { a.detailID.Set("") })
+			panel.OnPressOutside(func() { detailID.Set("") })
 			panel.Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(24, 24, 16, 24)).Children(func() {
 					ui.Text(locales.In(a.language()).Connection()).Style(s.FontSize(22), s.FontWeight(s.Bold), s.Grow(1))
-					a.iconButton("close-detail", locales.In(a.language()).Close(), "×", func() { a.detailID.Set("") })
+					a.iconButton("close-detail", locales.In(a.language()).Close(), "×", func() { detailID.Set("") })
 				})
 				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
 					ui.Dynamic(func() {
-						id := a.detailID.Get()
+						id := detailID.Get()
 						var row model.ConnectionRow
 						found := false
 						for _, r := range connsField.Get() {
@@ -274,7 +280,7 @@ func (a *App) connectionDetail(connsField *ui.Store[[]model.ConnectionRow]) {
 								transitionedButton(locales.In(a.language()).CloseConnection()).Style(s.TextColor(s.Palette.Danger)).OnClick(func() {
 									connID := conn.GetId()
 									a.rpc("close-"+connID, func(ctx context.Context, client *api.Client) error { return client.CloseConnection(ctx, connID) })
-									a.detailID.Set("")
+									detailID.Set("")
 								})
 							}
 						})

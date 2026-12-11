@@ -61,6 +61,8 @@ func (a *App) view() {
 
 	size := c.Size()
 	compact := ui.NewMemo(func() bool { return size.Get().Width <= compactBreakpoint })
+	compactMenu := ui.NewSignal(false)
+	cardDialog := ui.NewSignal(false)
 
 	ui.DynamicOn(func() string {
 		langField.Get()
@@ -68,10 +70,10 @@ func (a *App) view() {
 	}, func(_ string) {
 		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background)).Children(func() {
 			ui.Show(func() bool { return !compact.Get() }, func() {
-				a.sidebar(false)
+				a.sidebar(false, compactMenu)
 			})
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
-				a.toolbar(compact)
+				a.toolbar(compact, compactMenu, cardDialog)
 				ui.DynamicOn(a.page.Get, func(page string) {
 					ui.Column().Key(page).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), pageTransition).Children(func() {
 						switch page {
@@ -94,17 +96,17 @@ func (a *App) view() {
 				})
 			})
 		})
-		ui.Show(func() bool { return compact.Get() && a.compactMenu.Get() }, func() {
+		ui.Show(func() bool { return compact.Get() && compactMenu.Get() }, func() {
 			ui.Overlay(func() {
 				back := ui.Row().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.Background(style.RGBA(0, 0, 0, .3)), overlayTransition).Modal()
-				back.OverlayShortcut(0, ui.KeyEscape, func() { a.compactMenu.Set(false) })
+				back.OverlayShortcut(0, ui.KeyEscape, func() { compactMenu.Set(false) })
 				back.Children(func() {
-					panel := ui.Column().Style(style.Width(sidebarWidth), style.Height(style.Fill), navigationDrawerTransition()).Children(func() { a.sidebar(true) })
-					panel.OnPressOutside(func() { a.compactMenu.Set(false) })
+					panel := ui.Column().Style(style.Width(sidebarWidth), style.Height(style.Fill), navigationDrawerTransition()).Children(func() { a.sidebar(true, compactMenu) })
+					panel.OnPressOutside(func() { compactMenu.Set(false) })
 				})
 			})
 		})
-		a.dialogs()
+		a.dialogs(cardDialog)
 		ui.Show(a.closing.Get, func() {
 			ui.Overlay(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background.Alpha(.95)), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Modal().Children(func() {
@@ -116,7 +118,7 @@ func (a *App) view() {
 	})
 }
 
-func (a *App) sidebar(showServerPicker bool) {
+func (a *App) sidebar(showServerPicker bool, compactMenu *ui.Signal[bool]) {
 	ui.Column().Style(
 		style.Width(sidebarWidth),
 		style.NoShrink(true),
@@ -157,7 +159,7 @@ func (a *App) sidebar(showServerPicker bool) {
 				ui.Icon(icons[page.icon]).Style(style.Width(17), style.Height(17))
 				ui.Text(pageLabel(a.language(), page.key)).Style(style.FontSize(13), style.FontWeight(500), style.Grow(1))
 			})
-			b.OnClick(func() { a.page.Set(page.id); a.compactMenu.Set(false) })
+			b.OnClick(func() { a.page.Set(page.id); compactMenu.Set(false) })
 		}
 		ui.Spacer()
 		ui.Column().Style(style.Padding(12), style.Gap(10), style.BorderColor(style.Palette.Border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
@@ -230,7 +232,7 @@ func (a *App) serverPicker(compact bool) {
 	})
 }
 
-func (a *App) toolbar(compact *ui.Memo[bool]) {
+func (a *App) toolbar(compact *ui.Memo[bool], compactMenu, cardDialog *ui.Signal[bool]) {
 	ui.Row().Style(
 		style.Width(style.Fill),
 		style.Height(52),
@@ -243,7 +245,7 @@ func (a *App) toolbar(compact *ui.Memo[bool]) {
 	).Children(func() {
 		ui.Show(compact.Get, func() {
 			a.iconButton("navigation", locales.In(a.language()).ToggleNavigation(), "☰", func() {
-				a.compactMenu.Set(!a.compactMenu.Peek())
+				compactMenu.Set(!compactMenu.Peek())
 			})
 		})
 		ui.Text(func() string { return pageLabel(a.language(), a.page.Get()) }).Style(
@@ -259,9 +261,9 @@ func (a *App) toolbar(compact *ui.Memo[bool]) {
 		activeIDField := a.settings.Field(func(s *storage.Settings) *string { return &s.ActiveID })
 		ui.Dynamic(func() {
 			activeID := activeIDField.Get()
-			a.coreRev.Get()
+			a.core.rev.Get()
 			if activeID == localID || activeID == "" {
-				if a.coreState.Phase == "running" {
+				if a.core.state.Phase == "running" {
 					transitionedButton(locales.In(a.language()).Stop()).Disabled(func() bool {
 						a.busyRev.Get()
 						return a.busy["core-start"] || a.busy["core-stop"] || a.closing.Get()
@@ -277,7 +279,7 @@ func (a *App) toolbar(compact *ui.Memo[bool]) {
 			}
 		})
 		ui.Show(func() bool { return a.page.Get() == "overview" }, func() {
-			a.iconButton("manage-cards", locales.In(a.language()).DashboardItems(), "⚙", func() { a.cardDialog.Set(true) })
+			a.iconButton("manage-cards", locales.In(a.language()).DashboardItems(), "⚙", func() { cardDialog.Set(true) })
 		})
 	})
 }
@@ -345,13 +347,13 @@ func (a *App) pageTitle(_ string, actions func()) {
 	a.streamBanner()
 }
 
-func (a *App) dialogs() {
+func (a *App) dialogs(cardDialog *ui.Signal[bool]) {
 	c := ui.Current()
 	a.serverForm()
 	a.profileForm()
-	a.cardManager()
+	a.cardManager(cardDialog)
 
-	ui.DialogBase(a.errorOpen, func(back, panel ui.Element) {
+	ui.DialogBase(a.dialog.errorOpen, func(back, panel ui.Element) {
 		animateDialog(back, panel)
 		back.Style(dialogBackdropStyle)
 		panel.Style(
@@ -365,17 +367,17 @@ func (a *App) dialogs() {
 		ui.Text(locales.In(a.language()).Error()).Style(style.FontSize(20), style.FontWeight(style.Bold))
 		ui.ScrollView().Style(style.MaxHeight(300), style.Width(style.Fill)).Children(func() {
 			ui.Text(func() string {
-				a.dialogRev.Get()
-				return a.errorText
+				a.dialog.rev.Get()
+				return a.dialog.errorText
 			}).Selectable().Style(style.Font("monospace"), style.FontSize(12), style.Padding(0, scrollbarGutter, 0, 0))
 		})
 		ui.Row().Style(style.Gap(10), style.Justify(style.End)).Children(func() {
-			transitionedButton(locales.In(a.language()).Copy()).OnClick(func() { c.WriteClipboard(a.errorText) })
-			transitionedPrimaryButton(locales.In(a.language()).Ok()).OnClick(func() { a.errorOpen.Set(false) })
+			transitionedButton(locales.In(a.language()).Copy()).OnClick(func() { c.WriteClipboard(a.dialog.errorText) })
+			transitionedPrimaryButton(locales.In(a.language()).Ok()).OnClick(func() { a.dialog.errorOpen.Set(false) })
 		})
 	})
 
-	ui.DialogBase(a.confirmOpen, func(back, panel ui.Element) {
+	ui.DialogBase(a.dialog.confirmOpen, func(back, panel ui.Element) {
 		animateDialog(back, panel)
 		back.Style(dialogBackdropStyle)
 		panel.Style(
@@ -387,22 +389,22 @@ func (a *App) dialogs() {
 			style.Gap(16),
 		)
 		ui.Text(func() string {
-			a.dialogRev.Get()
-			return a.confirmTitle
+			a.dialog.rev.Get()
+			return a.dialog.confirmTitle
 		}).Style(style.FontSize(20), style.FontWeight(style.Bold))
 		ui.Text(func() string {
-			a.dialogRev.Get()
-			return a.confirmMessage
+			a.dialog.rev.Get()
+			return a.dialog.confirmMessage
 		})
 		ui.Row().Style(style.Justify(style.End), style.Gap(10)).Children(func() {
-			transitionedButton(locales.In(a.language()).Cancel()).OnClick(func() { a.confirmOpen.Set(false) })
+			transitionedButton(locales.In(a.language()).Cancel()).OnClick(func() { a.dialog.confirmOpen.Set(false) })
 			transitionedPrimaryButton(func() string {
-				a.dialogRev.Get()
+				a.dialog.rev.Get()
 				return a.confirmButtonLabel()
 			}).OnClick(func() {
-				action := a.confirmAction
-				a.confirmOpen.Set(false)
-				a.confirmAction = nil
+				action := a.dialog.confirmAction
+				a.dialog.confirmOpen.Set(false)
+				a.dialog.confirmAction = nil
 				if action != nil {
 					action()
 				}

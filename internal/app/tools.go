@@ -17,8 +17,8 @@ func (a *App) tools() {
 	pageHeader(func() {
 		a.pageTitle(locales.In(a.language()).Tools(), nil)
 		ui.Row().Style(s.Gap(10)).Children(func() {
-			transitionedButton(locales.In(a.language()).NetworkQuality()).OnClick(func() { a.tool.Set("quality") })
-			transitionedButton(locales.In(a.language()).StunTest()).OnClick(func() { a.tool.Set("stun") })
+			transitionedButton(locales.In(a.language()).NetworkQuality()).OnClick(func() { a.toolState.mode.Set("quality") })
+			transitionedButton(locales.In(a.language()).StunTest()).OnClick(func() { a.toolState.mode.Set("stun") })
 		})
 	})
 
@@ -30,9 +30,9 @@ func (a *App) tools() {
 	}
 	runtimeOption := ui.NewSignal(runtimeOptions[0])
 	ui.Watch(func() string {
-		a.toolsRev.Get()
+		a.toolState.rev.Get()
 		for i, value := range runtimeValues {
-			if value == a.toolRuntime {
+			if value == a.toolState.runtime {
 				return runtimeOptions[i]
 			}
 		}
@@ -53,10 +53,10 @@ func (a *App) tools() {
 	}
 	outboundOption := ui.NewSignal(locales.In(a.language()).Default())
 	ui.Watch(func() string {
-		a.toolsRev.Get()
+		a.toolState.rev.Get()
 		values, options := outboundOptionsFn(outboundsField.Get())
 		for i, value := range values {
-			if value == a.toolOutbound {
+			if value == a.toolState.outbound {
 				return options[i]
 			}
 		}
@@ -67,9 +67,9 @@ func (a *App) tools() {
 
 	pageScroll(16, false, func() {
 		a.card(locales.In(a.language()).TestConfiguration(), func() {
-			ui.Show(func() bool { return a.tool.Get() == "quality" }, func() {
+			ui.Show(func() bool { return a.toolState.mode.Get() == "quality" }, func() {
 				a.field(locales.In(a.language()).ConfigurationURL(), func() {
-					ui.TextInput(a.toolURL).Key("quality-url").Style(s.Width(s.Fill)).Label(locales.In(a.language()).ConfigurationURL())
+					ui.TextInput(a.toolState.url).Key("quality-url").Style(s.Width(s.Fill)).Label(locales.In(a.language()).ConfigurationURL())
 				})
 				ui.Row().Style(s.Gap(16), s.Wrap(true)).Children(func() {
 					a.field(locales.In(a.language()).MaxRuntime(), func() {
@@ -77,19 +77,19 @@ func (a *App) tools() {
 							selected := runtimeOption.Peek()
 							for i, option := range runtimeOptions {
 								if selected == option {
-									a.toolRuntime = runtimeValues[i]
+									a.toolState.runtime = runtimeValues[i]
 									a.touchTools()
 									break
 								}
 							}
 						})
 					})
-					transitionedCheckbox(a.toolSerial, locales.In(a.language()).Serial())
-					transitionedCheckbox(a.toolHTTP3, "HTTP/3")
+					transitionedCheckbox(a.toolState.serial, locales.In(a.language()).Serial())
+					transitionedCheckbox(a.toolState.http3, "HTTP/3")
 				})
 			}, func() {
 				a.field(locales.In(a.language()).Server(), func() {
-					ui.TextInput(a.toolServer).Key("stun-server").Style(s.Width(s.Fill)).Label(locales.In(a.language()).Server())
+					ui.TextInput(a.toolState.server).Key("stun-server").Style(s.Width(s.Fill)).Label(locales.In(a.language()).Server())
 				})
 			})
 
@@ -102,7 +102,7 @@ func (a *App) tools() {
 					values, options := outboundOptionsFn(a.snapshot.Peek().Outbounds)
 					for i, option := range options {
 						if selected == option {
-							a.toolOutbound = values[i]
+							a.toolState.outbound = values[i]
 							a.touchTools()
 							break
 						}
@@ -133,23 +133,23 @@ func (a *App) tools() {
 		})
 
 		ui.Show(func() bool {
-			a.toolsRev.Get()
-			return a.toolError != ""
+			a.toolState.rev.Get()
+			return a.toolState.err != ""
 		}, func() {
 			ui.Text(func() string {
-				a.toolsRev.Get()
-				return a.toolError
+				a.toolState.rev.Get()
+				return a.toolState.err
 			}).Style(s.TextColor(s.Palette.Danger)).Selectable()
 		})
 
 		ui.Show(func() bool {
-			a.toolsRev.Get()
-			return a.tool.Get() == "quality" && a.quality != nil
+			a.toolState.rev.Get()
+			return a.toolState.mode.Get() == "quality" && a.toolState.quality != nil
 		}, func() {
 			a.card(locales.In(a.language()).Results(), func() {
 				ui.Dynamic(func() {
-					a.toolsRev.Get()
-					p := a.quality
+					a.toolState.rev.Get()
+					p := a.toolState.quality
 					if p == nil {
 						return
 					}
@@ -167,13 +167,13 @@ func (a *App) tools() {
 		})
 
 		ui.Show(func() bool {
-			a.toolsRev.Get()
-			return a.tool.Get() == "stun" && a.stun != nil
+			a.toolState.rev.Get()
+			return a.toolState.mode.Get() == "stun" && a.toolState.stun != nil
 		}, func() {
 			a.card(locales.In(a.language()).Results(), func() {
 				ui.Dynamic(func() {
-					a.toolsRev.Get()
-					p := a.stun
+					a.toolState.rev.Get()
+					p := a.toolState.stun
 					if p == nil {
 						return
 					}
@@ -199,13 +199,13 @@ func (a *App) startTool() {
 		return
 	}
 	generation := a.generation
-	kind := a.tool.Peek()
-	requestURL, server, outbound := a.toolURL.Peek(), a.toolServer.Peek(), a.toolOutbound
-	serial, http3 := a.toolSerial.Peek(), a.toolHTTP3.Peek()
-	runtime, _ := strconv.Atoi(a.toolRuntime)
-	a.quality = nil
-	a.stun = nil
-	a.toolError = ""
+	kind := a.toolState.mode.Peek()
+	requestURL, server, outbound := a.toolState.url.Peek(), a.toolState.server.Peek(), a.toolState.outbound
+	serial, http3 := a.toolState.serial.Peek(), a.toolState.http3.Peek()
+	runtime, _ := strconv.Atoi(a.toolState.runtime)
+	a.toolState.quality = nil
+	a.toolState.stun = nil
+	a.toolState.err = ""
 	a.touchTools()
 	a.do("tool", func(ctx context.Context) error {
 		var err error
@@ -213,7 +213,7 @@ func (a *App) startTool() {
 			err = client.NetworkQuality(ctx, &daemon.NetworkQualityTestRequest{ConfigURL: requestURL, OutboundTag: outbound, Serial: serial, Http3: http3, MaxRuntimeSeconds: int32(runtime)}, func(p *daemon.NetworkQualityTestProgress) {
 				a.post(func() {
 					if a.generation == generation {
-						a.quality = p
+						a.toolState.quality = p
 						a.touchTools()
 					}
 				})
@@ -222,7 +222,7 @@ func (a *App) startTool() {
 			err = client.STUN(ctx, &daemon.STUNTestRequest{Server: server, OutboundTag: outbound}, func(p *daemon.STUNTestProgress) {
 				a.post(func() {
 					if a.generation == generation {
-						a.stun = p
+						a.toolState.stun = p
 						a.touchTools()
 					}
 				})
@@ -231,7 +231,7 @@ func (a *App) startTool() {
 		if err != nil && !errors.Is(err, context.Canceled) {
 			a.post(func() {
 				if a.generation == generation {
-					a.toolError = err.Error()
+					a.toolState.err = err.Error()
 					a.touchTools()
 				}
 			})

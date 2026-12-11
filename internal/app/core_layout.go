@@ -12,12 +12,12 @@ import (
 )
 
 func (a *App) runningProfileName() string {
-	for _, profile := range a.profiles {
-		if profile.ID == a.coreProfileID {
+	for _, profile := range a.core.profiles {
+		if profile.ID == a.core.profileID {
 			return profile.Name
 		}
 	}
-	return a.coreProfileID
+	return a.core.profileID
 }
 
 func (a *App) selectProfile(profile core.Profile) {
@@ -32,7 +32,7 @@ func (a *App) profileInUse(id string) bool {
 	if a.busy["core-start"] || a.busy["core-stop"] || a.busy["remote-profile-restart"] {
 		return true
 	}
-	return id == a.coreProfileID && (a.coreState.Phase == "running" || a.coreState.Phase == "stopping")
+	return id == a.core.profileID && (a.core.state.Phase == "running" || a.core.state.Phase == "stopping")
 }
 
 func (a *App) deleteProfile(profile core.Profile) {
@@ -64,8 +64,8 @@ func (a *App) profileRow(profile core.Profile) {
 		return profile.ID == profileIDField.Get()
 	}
 	isRunning := func() bool {
-		a.coreRev.Get()
-		return profile.ID == a.coreProfileID && a.coreState.Phase == "running"
+		a.core.rev.Get()
+		return profile.ID == a.core.profileID && a.core.state.Phase == "running"
 	}
 
 	ui.Row().Key("profile-row-"+profile.ID).Style(
@@ -114,7 +114,7 @@ func (a *App) profileRow(profile core.Profile) {
 							a.pill(locales.In(a.language()).Running(), s.Palette.Success)
 						})
 						ui.Show(func() bool {
-							return isSelected() && a.coreState.Phase == "running" && !isRunning()
+							return isSelected() && a.core.state.Phase == "running" && !isRunning()
 						}, func() {
 							a.pill(locales.In(a.language()).SelectedNextStart(), s.Palette.Accent)
 						})
@@ -164,7 +164,7 @@ func (a *App) coreManagementCard() {
 		}, func() {
 			a.label(locales.In(a.language()).SelectAnExistingCoreOrInstallAReleaseFirst())
 		})
-		ui.Collapsible(locales.In(a.language()).ExecutableReleases(), a.coreManagerOpen, func() {
+		ui.Collapsible(locales.In(a.language()).ExecutableReleases(), a.core.managerOpen, func() {
 			a.coreBinarySettings()
 		}).Key("core-management").Style(s.Width(s.Fill))
 		ui.Show(func() bool {
@@ -185,10 +185,10 @@ func (a *App) coreBinarySettings() {
 
 	a.field(locales.In(a.language()).SelectedExecutable(), func() {
 		transitionedSelect(corePath, func() []string {
-			a.coreRev.Get()
+			a.core.rev.Get()
 			cur := corePathField.Get()
 			paths := []string{""}
-			for _, version := range a.installed {
+			for _, version := range a.core.installed {
 				paths = append(paths, version.Path)
 			}
 			if cur != "" && !includes(paths, cur) {
@@ -203,12 +203,12 @@ func (a *App) coreBinarySettings() {
 	})
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-		ui.TextInput(a.externalBinary).Placeholder(locales.In(a.language()).AbsolutePathToAnExistingSingBoxBinary()).Style(interactionTransition, s.Width(s.Fill), s.MinWidth(0)).Label(locales.In(a.language()).ExistingBinaryPath())
+		ui.TextInput(a.core.externalBinary).Placeholder(locales.In(a.language()).AbsolutePathToAnExistingSingBoxBinary()).Style(interactionTransition, s.Width(s.Fill), s.MinWidth(0)).Label(locales.In(a.language()).ExistingBinaryPath())
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
 			transitionedButton(locales.In(a.language()).Browse()).OnClick(a.browseCore)
 			transitionedButton(locales.In(a.language()).VerifyUse()).Disabled(func() bool {
 				a.busyRev.Get()
-				return a.busy["inspect"] || tidy(a.externalBinary.Get()) == ""
+				return a.busy["inspect"] || tidy(a.core.externalBinary.Get()) == ""
 			}).OnClick(a.inspectCore)
 		})
 	})
@@ -216,8 +216,8 @@ func (a *App) coreBinarySettings() {
 	releaseOptions := []string{locales.In(a.language()).Stable(), locales.In(a.language()).Beta()}
 	releaseTrack := ui.NewSignal(releaseOptions[0])
 	ui.Watch(func() string {
-		a.coreRev.Get()
-		if a.releaseChannel == "prerelease" {
+		a.core.rev.Get()
+		if a.core.releaseChannel == "prerelease" {
 			return releaseOptions[1]
 		}
 		return releaseOptions[0]
@@ -228,9 +228,9 @@ func (a *App) coreBinarySettings() {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
 		transitionedSelect(releaseTrack, releaseOptions).Style(s.Width(130)).Label(locales.In(a.language()).UpdateTrack()).OnChange(func() {
 			if releaseTrack.Peek() == releaseOptions[1] {
-				a.releaseChannel = "prerelease"
+				a.core.releaseChannel = "prerelease"
 			} else {
-				a.releaseChannel = "stable"
+				a.core.releaseChannel = "stable"
 			}
 			a.touchCore()
 		})
@@ -247,15 +247,15 @@ func (a *App) coreBinarySettings() {
 	})
 
 	ui.Show(func() bool {
-		a.coreRev.Get()
-		return a.releaseChannel == "prerelease"
+		a.core.rev.Get()
+		return a.core.releaseChannel == "prerelease"
 	}, func() {
 		a.label(locales.In(a.language()).PrereleaseBuildsMayBeUnstableReviewTheVersionBeforeInstalling())
 	})
 
 	releaseVersionsFn := func() []string {
-		versions := make([]string, len(a.releases))
-		for i, release := range a.releases {
+		versions := make([]string, len(a.core.releases))
+		for i, release := range a.core.releases {
 			versions[i] = release.Version
 			if release.Prerelease {
 				versions[i] += " (" + locales.In(a.language()).Beta() + ")"
@@ -264,36 +264,36 @@ func (a *App) coreBinarySettings() {
 		return versions
 	}
 	ui.Watch(func() string {
-		a.coreRev.Get()
+		a.core.rev.Get()
 		versions := releaseVersionsFn()
 		if len(versions) == 0 {
 			return ""
 		}
-		cur := a.releaseChoice.Peek()
+		cur := a.core.releaseChoice.Peek()
 		if cur == "" || !includes(versions, cur) {
 			return versions[0]
 		}
 		return cur
 	}, func(v, _ string) {
-		if v != "" && a.releaseChoice.Peek() != v {
-			a.releaseChoice.Set(v)
+		if v != "" && a.core.releaseChoice.Peek() != v {
+			a.core.releaseChoice.Set(v)
 		}
 	})
 
 	ui.Show(func() bool {
-		a.coreRev.Get()
-		return len(a.releases) > 0
+		a.core.rev.Get()
+		return len(a.core.releases) > 0
 	}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-			transitionedSelect(a.releaseChoice, func() []string {
-				a.coreRev.Get()
+			transitionedSelect(a.core.releaseChoice, func() []string {
+				a.core.rev.Get()
 				return releaseVersionsFn()
 			}).Style(s.Width(s.Fill)).Label(locales.In(a.language()).Version())
 			transitionedPrimaryButton(locales.In(a.language()).Install()).Style(s.AlignSelf(s.Start)).Disabled(func() bool {
 				a.busyRev.Get()
 				return a.busy["install"]
 			}).OnClick(func() {
-				a.confirm(locales.In(a.language()).Install(), locales.In(a.language()).DownloadFromOfficialReleasesVerifySHA256AndInstallTheCoreWillNotStartOrRestartAutomatically()+"\n"+a.releaseChoice.Peek(), a.installCore)
+				a.confirm(locales.In(a.language()).Install(), locales.In(a.language()).DownloadFromOfficialReleasesVerifySHA256AndInstallTheCoreWillNotStartOrRestartAutomatically()+"\n"+a.core.releaseChoice.Peek(), a.installCore)
 			})
 		})
 	})

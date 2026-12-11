@@ -71,22 +71,21 @@ func parseRemoteProfileImportLink(raw string) (name, remoteURL string, err error
 }
 
 func (a *App) newRemoteProfile(name, remoteURL string) {
-	a.profileID = ""
-	a.profileType = "remote"
-	a.profileName.Set(strings.TrimSpace(name))
-	a.profileRemoteURL.Set(remoteURL)
-	a.profileAutoUpdate.Set(true)
-	a.profileAutoUpdateInterval.Set(strconv.Itoa(defaultRemoteUpdateMinutes))
-	a.profileLastUpdated = time.Time{}
-	a.profileContent.Set("")
-	a.profileDirty = false
-	a.touchCore()
-	a.profileEditor.Set(true)
+	d := newProfileDraft("remote")
+	d.name.Set(strings.TrimSpace(name))
+	d.remoteURL.Set(remoteURL)
+	d.autoUpdate.Set(true)
+	d.autoUpdateInterval.Set(strconv.Itoa(defaultRemoteUpdateMinutes))
+	a.openProfileDraft(d)
 }
 
 func (a *App) saveRemoteProfile() {
-	name := tidy(a.profileName.Peek())
-	remoteURL := tidy(a.profileRemoteURL.Peek())
+	d := a.profile.draft
+	if d == nil {
+		return
+	}
+	name := tidy(d.name.Peek())
+	remoteURL := tidy(d.remoteURL.Peek())
 	parsedURL, err := core.ValidateRemoteURL(remoteURL)
 	if err != nil {
 		a.fail(err)
@@ -95,7 +94,7 @@ func (a *App) saveRemoteProfile() {
 	if name == "" {
 		name = parsedURL.Host
 	}
-	interval, err := strconv.Atoi(strings.TrimSpace(a.profileAutoUpdateInterval.Peek()))
+	interval, err := strconv.Atoi(strings.TrimSpace(d.autoUpdateInterval.Peek()))
 	if err != nil || interval <= 0 {
 		interval = defaultRemoteUpdateMinutes
 	}
@@ -104,14 +103,14 @@ func (a *App) saveRemoteProfile() {
 		return
 	}
 	metadata := core.Profile{
-		ID: a.profileID, Name: name, Type: "remote", RemoteURL: parsedURL.String(),
-		AutoUpdate: a.profileAutoUpdate.Peek(), AutoUpdateInterval: interval,
+		ID: d.id, Name: name, Type: "remote", RemoteURL: parsedURL.String(),
+		AutoUpdate: d.autoUpdate.Peek(), AutoUpdateInterval: interval,
 	}
 	var existing *core.Profile
 	if metadata.ID != "" {
-		for i := range a.profiles {
-			if a.profiles[i].ID == metadata.ID && a.profiles[i].Type == "remote" {
-				profile := a.profiles[i]
+		for i := range a.core.profiles {
+			if a.core.profiles[i].ID == metadata.ID && a.core.profiles[i].Type == "remote" {
+				profile := a.core.profiles[i]
 				existing = &profile
 				break
 			}
@@ -157,8 +156,7 @@ func (a *App) saveRemoteProfile() {
 		saved, saveErr = core.SaveProfileWithMetadata(a.root, candidate, name, content)
 		return saveErr
 	}, func() {
-		a.profileEditor.Set(false)
-		a.profileDirty = false
+		a.clearProfileDraft()
 		a.settings.Update(func(st *storage.Settings) { st.ProfileID = saved.ID })
 		a.saveSettings()
 		a.refreshLocal()
@@ -187,8 +185,8 @@ func (a *App) updateRemoteProfile(profile core.Profile) {
 		return nil
 	}, func() {
 		manager := a.manager
-		allowAPIReplace := a.coreAPIReplace
-		restart := update.Changed() && manager != nil && a.coreProfileID == profile.ID && a.coreState.Phase == "running"
+		allowAPIReplace := a.core.apiReplace
+		restart := update.Changed() && manager != nil && a.core.profileID == profile.ID && a.core.state.Phase == "running"
 		jobKey := key
 		if restart {
 			if a.busy["remote-profile-restart"] || a.busy["core-start"] || a.busy["core-stop"] {
@@ -212,10 +210,10 @@ func (a *App) updateRemoteProfile(profile core.Profile) {
 			}
 			return err
 		}, func() {
-			for i := range a.profiles {
-				p := a.profiles[i]
+			for i := range a.core.profiles {
+				p := a.core.profiles[i]
 				if p.ID == profile.ID && p.Name == profile.Name && p.RemoteURL == profile.RemoteURL && p.AutoUpdate == profile.AutoUpdate && p.AutoUpdateInterval == profile.AutoUpdateInterval && p.LastUpdated.Equal(profile.LastUpdated) {
-					a.profiles[i] = updated
+					a.core.profiles[i] = updated
 					break
 				}
 			}
@@ -225,7 +223,7 @@ func (a *App) updateRemoteProfile(profile core.Profile) {
 
 func (a *App) updateDueRemoteProfiles() {
 	now := time.Now()
-	for _, profile := range a.profiles {
+	for _, profile := range a.core.profiles {
 		if profile.Type != "remote" || !profile.AutoUpdate || a.busy["remote-update-"+profile.ID] {
 			continue
 		}

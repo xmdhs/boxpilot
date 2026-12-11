@@ -36,8 +36,8 @@ func (a *App) coreView() {
 			a.card(locales.In(a.language()).RunSingBoxAsAdministrator(), func() {
 				transitionedSwitch(elevate, locales.In(a.language()).RunSingBoxAsAdministrator()).Disabled(func() bool {
 					a.busyRev.Get()
-					a.coreRev.Get()
-					return a.busy["core-start"] || a.busy["core-stop"] || a.coreState.Phase == "running" || a.coreState.Phase == "starting"
+					a.core.rev.Get()
+					return a.busy["core-start"] || a.busy["core-stop"] || a.core.state.Phase == "running" || a.core.state.Phase == "starting"
 				}).OnChange(func() {
 					next := elevate.Peek()
 					a.settings.Update(func(st *storage.Settings) { st.ElevateCore = next })
@@ -49,13 +49,13 @@ func (a *App) coreView() {
 		}
 
 		ui.Show(func() bool {
-			a.coreRev.Get()
-			return len(a.cpuCoreGroups) > 1
+			a.core.rev.Get()
+			return len(a.core.cpuGroups) > 1
 		}, func() {
 			cpuOptionsFn := func() ([]string, []string) {
 				values := []string{locales.In(a.language()).AutomaticLetWindowsSchedule()}
 				keys := []string{"auto"}
-				for _, group := range a.cpuCoreGroups {
+				for _, group := range a.core.cpuGroups {
 					values = append(values, a.cpuCoreGroupLabel(group))
 					keys = append(keys, group.Key)
 				}
@@ -63,10 +63,10 @@ func (a *App) coreView() {
 			}
 			selectedCPU := ui.NewSignal(locales.In(a.language()).AutomaticLetWindowsSchedule())
 			ui.Watch(func() string {
-				a.coreRev.Get()
+				a.core.rev.Get()
 				values, keys := cpuOptionsFn()
 				for i, key := range keys {
-					if key == a.cpuCoreChoice {
+					if key == a.core.cpuChoice {
 						return values[i]
 					}
 				}
@@ -76,7 +76,7 @@ func (a *App) coreView() {
 			})
 			a.card(locales.In(a.language()).CpuScheduling(), func() {
 				transitionedSelect(selectedCPU, func() []string {
-					a.coreRev.Get()
+					a.core.rev.Get()
 					values, _ := cpuOptionsFn()
 					return values
 				}).Style(s.Width(s.Fill)).Label(locales.In(a.language()).CoreType()).OnChange(func() {
@@ -84,7 +84,7 @@ func (a *App) coreView() {
 					values, keys := cpuOptionsFn()
 					for i, value := range values {
 						if value == chosen {
-							a.cpuCoreChoice = keys[i]
+							a.core.cpuChoice = keys[i]
 							choice := keys[i]
 							a.settings.Update(func(st *storage.Settings) { st.CPUCoreChoice = choice })
 							a.saveSettings()
@@ -94,8 +94,8 @@ func (a *App) coreView() {
 				})
 				transitionedPrimaryButton(locales.In(a.language()).ApplyToLocalSingBox()).Disabled(func() bool {
 					a.busyRev.Get()
-					a.coreRev.Get()
-					return a.busy["cpu-core-selection"] || a.coreState.Phase != "running"
+					a.core.rev.Get()
+					return a.busy["cpu-core-selection"] || a.core.state.Phase != "running"
 				}).OnClick(a.applyCPUCoreChoice)
 				a.label(locales.In(a.language()).OnlyAffectsTheLocalProcessManagedByBoxPilotCPUSetsAreASoftSchedulingPreferenceNotStrictAffinityTheChoiceIsRememberedAndReappliedAfterRestartInAdministratorModeApplyingCPUSetsUsesASeparateOneShotUACElevatedAction())
 			})
@@ -103,49 +103,49 @@ func (a *App) coreView() {
 
 		a.card(locales.In(a.language()).Service(), func() {
 			a.pillDyn(func() string {
-				a.coreRev.Get()
+				a.core.rev.Get()
 				return a.corePhase()
 			}, func() s.Color {
-				a.coreRev.Get()
-				return a.statusColor(a.coreState.Phase)
+				a.core.rev.Get()
+				return a.statusColor(a.core.state.Phase)
 			})
 			profileIDField := a.settings.Field(func(st *storage.Settings) *string { return &st.ProfileID })
 			ui.Dynamic(func() {
-				a.coreRev.Get()
+				a.core.rev.Get()
 				selectedProfileID := profileIDField.Get()
-				a.line(locales.In(a.language()).Version(), a.coreState.Version)
-				if a.coreState.Phase == "running" {
+				a.line(locales.In(a.language()).Version(), a.core.state.Version)
+				if a.core.state.Phase == "running" {
 					a.line(locales.In(a.language()).RunningProfile(), a.runningProfileName())
-					if a.coreProfileID != "" && selectedProfileID != "" && selectedProfileID != a.coreProfileID {
+					if a.core.profileID != "" && selectedProfileID != "" && selectedProfileID != a.core.profileID {
 						a.label(locales.In(a.language()).AnotherProfileIsSelectedTheRunningCoreIsUnchangedUntilTheNextStart())
 					}
 				}
-				if a.coreState.PID > 0 {
-					a.line("PID", fmt.Sprint(a.coreState.PID))
+				if a.core.state.PID > 0 {
+					a.line("PID", fmt.Sprint(a.core.state.PID))
 				}
-				if a.coreState.URL != "" {
-					a.line("API", a.coreState.URL)
+				if a.core.state.URL != "" {
+					a.line("API", a.core.state.URL)
 				}
 			})
 			ui.Show(func() bool {
-				a.coreRev.Get()
-				return a.coreState.Error != ""
+				a.core.rev.Get()
+				return a.core.state.Error != ""
 			}, func() {
 				ui.Text(func() string {
-					a.coreRev.Get()
-					return a.coreState.Error
+					a.core.rev.Get()
+					return a.core.state.Error
 				}).Style(s.TextColor(s.Palette.Danger), s.FontSize(12)).Selectable()
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
 				transitionedPrimaryButton(locales.In(a.language()).Start()).Disabled(func() bool {
 					a.busyRev.Get()
-					a.coreRev.Get()
-					return a.busy["core-start"] || a.busy["core-stop"] || a.busy["remote-profile-restart"] || a.busy["cpu-core-detection"] || a.coreState.Phase == "running" || a.closing.Get()
+					a.core.rev.Get()
+					return a.busy["core-start"] || a.busy["core-stop"] || a.busy["remote-profile-restart"] || a.busy["cpu-core-detection"] || a.core.state.Phase == "running" || a.closing.Get()
 				}).OnClick(func() { a.startCore(false) })
 				transitionedButton(locales.In(a.language()).Stop()).Disabled(func() bool {
 					a.busyRev.Get()
-					a.coreRev.Get()
-					return a.busy["core-stop"] || a.coreState.Phase == "stopped" || a.coreState.Phase == ""
+					a.core.rev.Get()
+					return a.busy["core-stop"] || a.core.state.Phase == "stopped" || a.core.state.Phase == ""
 				}).OnClick(a.stopCore)
 			})
 			a.label(locales.In(a.language()).OnlyChildProcessesStartedHereAreManagedQuitStopsTheCoreHidingKeepsItRunning())
@@ -154,13 +154,13 @@ func (a *App) coreView() {
 		a.coreManagementCard()
 
 		ui.Show(func() bool {
-			a.coreRev.Get()
-			return a.coreState.Output != ""
+			a.core.rev.Get()
+			return a.core.state.Output != ""
 		}, func() {
 			a.card(locales.In(a.language()).Logs(), func() {
 				ui.Text(func() string {
-					a.coreRev.Get()
-					return a.coreState.Output
+					a.core.rev.Get()
+					return a.core.state.Output
 				}).Style(s.Font("monospace"), s.FontSize(11), s.MaxHeight(240)).Selectable()
 			})
 		})
@@ -169,15 +169,15 @@ func (a *App) coreView() {
 
 func (a *App) coreDownloadProgress() {
 	ui.ProgressBar(func() float64 {
-		a.coreRev.Get()
-		if a.downloadTotal > 0 {
-			return float64(a.downloadDone) / float64(a.downloadTotal)
+		a.core.rev.Get()
+		if a.core.downloadTotal > 0 {
+			return float64(a.core.downloadDone) / float64(a.core.downloadTotal)
 		}
 		return -1
 	}).Style(s.Width(s.Fill))
 	a.labelDyn(func() string {
-		a.coreRev.Get()
-		return fmt.Sprintf("%d / %d bytes", a.downloadDone, a.downloadTotal)
+		a.core.rev.Get()
+		return fmt.Sprintf("%d / %d bytes", a.core.downloadDone, a.core.downloadTotal)
 	})
 	transitionedButton(locales.In(a.language()).CancelDownload()).OnClick(func() {
 		if cancel := a.jobs["install"]; cancel != nil {
@@ -187,7 +187,7 @@ func (a *App) coreDownloadProgress() {
 }
 
 func (a *App) corePhase() string {
-	switch a.coreState.Phase {
+	switch a.core.state.Phase {
 	case "running":
 		return locales.In(a.language()).ServiceIsRunning()
 	case "starting":
@@ -204,7 +204,7 @@ func (a *App) corePhase() string {
 
 func (a *App) checkReleases() {
 	var releases []core.Release
-	include := a.releaseChannel == "prerelease"
+	include := a.core.releaseChannel == "prerelease"
 	a.do("releases", func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
@@ -212,8 +212,8 @@ func (a *App) checkReleases() {
 		releases, err = core.Releases(ctx, include)
 		return err
 	}, func() {
-		a.releases = releases
-		a.releaseChoice.Set("")
+		a.core.releases = releases
+		a.core.releaseChoice.Set("")
 		a.touchCore()
 	})
 }
@@ -221,8 +221,8 @@ func (a *App) checkReleases() {
 func (a *App) installCore() {
 	var selected core.Release
 	found := false
-	choice := a.releaseChoice.Peek()
-	for _, r := range a.releases {
+	choice := a.core.releaseChoice.Peek()
+	for _, r := range a.core.releases {
 		label := r.Version
 		if r.Prerelease {
 			label += " (" + locales.In(a.language()).Beta() + ")"
@@ -236,8 +236,8 @@ func (a *App) installCore() {
 	if !found {
 		return
 	}
-	a.downloadDone = 0
-	a.downloadTotal = selected.Size
+	a.core.downloadDone = 0
+	a.core.downloadTotal = selected.Size
 	a.touchCore()
 	var installed core.Installed
 	a.do("install", func(ctx context.Context) error {
@@ -248,7 +248,7 @@ func (a *App) installCore() {
 				return
 			}
 			lastProgress = time.Now()
-			a.post(func() { a.downloadDone = done; a.downloadTotal = total; a.touchCore() })
+			a.post(func() { a.core.downloadDone = done; a.core.downloadTotal = total; a.touchCore() })
 		})
 		return err
 	}, func() {
@@ -267,13 +267,13 @@ func (a *App) browseCore() {
 		return err
 	}, func() {
 		if len(paths) > 0 {
-			a.externalBinary.Set(paths[0])
+			a.core.externalBinary.Set(paths[0])
 		}
 	})
 }
 
 func (a *App) inspectCore() {
-	path := tidy(a.externalBinary.Peek())
+	path := tidy(a.core.externalBinary.Peek())
 	var installed core.Installed
 	a.do("inspect", func(ctx context.Context) error { var err error; installed, err = core.Inspect(ctx, path); return err }, func() {
 		a.settings.Update(func(st *storage.Settings) { st.CorePath = installed.Path })
@@ -281,24 +281,34 @@ func (a *App) inspectCore() {
 	})
 }
 
+func (a *App) openProfileDraft(d *profileDraft) {
+	a.profile.draft = d
+	a.touchCore()
+	a.profile.open.Set(true)
+}
+
+func (a *App) clearProfileDraft() {
+	a.profile.draft = nil
+	a.touchCore()
+	a.profile.open.Set(false)
+}
+
 func (a *App) editProfile(p core.Profile) {
 	var content string
 	a.do("read-profile", func(context.Context) error { var err error; content, err = core.ReadProfile(p); return err }, func() {
-		a.profileID = p.ID
-		a.profileType = p.Type
-		a.profileName.Set(p.Name)
-		a.profileRemoteURL.Set(p.RemoteURL)
-		a.profileAutoUpdate.Set(p.AutoUpdate)
+		d := newProfileDraft(p.Type)
+		d.id = p.ID
+		d.name.Set(p.Name)
+		d.remoteURL.Set(p.RemoteURL)
+		d.autoUpdate.Set(p.AutoUpdate)
 		interval := p.AutoUpdateInterval
 		if interval <= 0 {
 			interval = defaultRemoteUpdateMinutes
 		}
-		a.profileAutoUpdateInterval.Set(strconv.Itoa(interval))
-		a.profileLastUpdated = p.LastUpdated
-		a.profileContent.Set(content)
-		a.profileDirty = false
-		a.touchCore()
-		a.profileEditor.Set(true)
+		d.autoUpdateInterval.Set(strconv.Itoa(interval))
+		d.lastUpdated = p.LastUpdated
+		d.content.Set(content)
+		a.openProfileDraft(d)
 	})
 }
 
@@ -341,48 +351,46 @@ func (a *App) importProfile() {
 }
 
 func (a *App) openImportedProfile(text string) {
-	a.profileID = ""
-	a.profileType = "local"
-	a.profileName.Set(locales.In(a.language()).ImportProfile())
-	a.profileRemoteURL.Set("")
-	a.profileAutoUpdate.Set(false)
-	a.profileAutoUpdateInterval.Set("")
-	a.profileLastUpdated = time.Time{}
-	a.profileContent.Set(text)
-	a.profileDirty = true
-	a.touchCore()
-	a.profileEditor.Set(true)
+	d := newProfileDraft("local")
+	d.name.Set(locales.In(a.language()).ImportProfile())
+	d.content.Set(text)
+	d.dirty = true
+	a.openProfileDraft(d)
 }
 
 func (a *App) closeProfile() {
 	if a.busy["save-profile"] {
 		return
 	}
-	if a.profileDirty {
+	if a.profile.draft != nil && a.profile.draft.dirty {
 		a.confirmWithButton(locales.In(a.language()).UnsavedChanges(), locales.In(a.language()).YouHaveUnsavedChangesDoYouWantToDiscardThem(), locales.In(a.language()).Discard(), func() {
-			a.profileDirty = false
-			a.touchCore()
-			a.profileEditor.Set(false)
+			a.clearProfileDraft()
 		})
 	} else {
-		a.profileEditor.Set(false)
+		a.clearProfileDraft()
 	}
 }
 
 func (a *App) profileForm() {
 	size := ui.Current().Size()
-	ui.Watch(a.profileEditor.Get, func(open, prev bool) {
+	ui.Watch(a.profile.open.Get, func(open, prev bool) {
 		if prev && !open {
 			if a.busy["save-profile"] {
-				a.profileEditor.Set(true)
-			} else if a.profileDirty {
-				a.profileEditor.Set(true)
+				a.profile.open.Set(true)
+			} else if a.profile.draft != nil && a.profile.draft.dirty {
+				a.profile.open.Set(true)
 				a.closeProfile()
+			} else {
+				a.profile.draft = nil
 			}
 		}
 	})
 
-	ui.DialogBase(a.profileEditor, func(back, panel ui.Element) {
+	ui.DialogBase(a.profile.open, func(back, panel ui.Element) {
+		d := a.profile.draft
+		if d == nil {
+			return
+		}
 		animateDialog(back, panel)
 		back.Style(dialogBackdropStyle)
 		panelAttrs := []s.Attr{
@@ -393,13 +401,13 @@ func (a *App) profileForm() {
 			s.Background(colorCard),
 			s.Gap(12),
 		}
-		if a.profileType != "remote" {
+		if d.typ != "remote" {
 			panelAttrs = append(panelAttrs, s.Height(func() s.Length { return s.Px(min(700, size.Get().Height-32)) }))
 		}
 		panel.Style(panelAttrs...)
 
 		nameLabel := locales.In(a.language()).Name()
-		if a.profileType == "remote" {
+		if d.typ == "remote" {
 			nameLabel = locales.In(a.language()).LocalDisplayName()
 		}
 		saveBusy := func() bool {
@@ -409,51 +417,51 @@ func (a *App) profileForm() {
 
 		ui.Row().Style(s.Width(s.Fill)).Children(func() {
 			title := locales.In(a.language()).EditContent()
-			if a.profileType == "remote" {
+			if d.typ == "remote" {
 				title = locales.In(a.language()).EditProfile()
 			}
 			ui.Text(title).Style(s.FontSize(20), s.FontWeight(s.Bold), s.Grow(1))
 			a.iconButton("close-editor", locales.In(a.language()).Close(), "×", a.closeProfile)
 		})
 
-		if a.profileType == "remote" {
+		if d.typ == "remote" {
 			a.field(nameLabel, func() {
-				ui.TextInput(a.profileName).Placeholder(locales.In(a.language()).DefaultsToTheURLHostnameWhenEmpty()).Key("profile-name").Disabled(saveBusy).Style(s.Width(s.Fill)).Label(locales.In(a.language()).Name()).OnChange(func() {
-					a.profileDirty = true
+				ui.TextInput(d.name).Placeholder(locales.In(a.language()).DefaultsToTheURLHostnameWhenEmpty()).Key("profile-name").Disabled(saveBusy).Style(s.Width(s.Fill)).Label(locales.In(a.language()).Name()).OnChange(func() {
+					d.dirty = true
 				})
 			})
 			urlLabel := locales.In(a.language()).RemoteProfileURL()
 			a.field(urlLabel, func() {
-				ui.TextInput(a.profileRemoteURL).Placeholder("https://example.com/config.json").Key("profile-remote-url").Disabled(saveBusy).Style(s.Width(s.Fill)).Label(locales.In(a.language()).Url()).OnChange(func() {
-					a.profileDirty = true
+				ui.TextInput(d.remoteURL).Placeholder("https://example.com/config.json").Key("profile-remote-url").Disabled(saveBusy).Style(s.Width(s.Fill)).Label(locales.In(a.language()).Url()).OnChange(func() {
+					d.dirty = true
 				})
 			})
-			transitionedCheckbox(a.profileAutoUpdate, locales.In(a.language()).AutoUpdate()).OnChange(func() {
-				a.profileDirty = true
+			transitionedCheckbox(d.autoUpdate, locales.In(a.language()).AutoUpdate()).OnChange(func() {
+				d.dirty = true
 			})
 			a.field(locales.In(a.language()).AutoUpdateInterval(), func() {
-				ui.TextInput(a.profileAutoUpdateInterval).Placeholder(locales.In(a.language()).InMinutes()).Key("profile-update-interval").Disabled(func() bool {
+				ui.TextInput(d.autoUpdateInterval).Placeholder(locales.In(a.language()).InMinutes()).Key("profile-update-interval").Disabled(func() bool {
 					a.busyRev.Get()
-					return a.busy["save-profile"] || !a.profileAutoUpdate.Get()
+					return a.busy["save-profile"] || !d.autoUpdate.Get()
 				}).Style(s.Width(s.Fill)).OnChange(func() {
-					a.profileDirty = true
+					d.dirty = true
 				})
 			})
-			if !a.profileLastUpdated.IsZero() {
-				a.line(locales.In(a.language()).LastUpdated(), a.profileLastUpdated.Format("2006-01-02 15:04"))
+			if !d.lastUpdated.IsZero() {
+				a.line(locales.In(a.language()).LastUpdated(), d.lastUpdated.Format("2006-01-02 15:04"))
 			}
 		} else {
-			ui.TextInput(a.profileName).Key("profile-name").Disabled(saveBusy).Style(s.Width(s.Fill)).Label(nameLabel).OnChange(func() {
-				a.profileDirty = true
+			ui.TextInput(d.name).Key("profile-name").Disabled(saveBusy).Style(s.Width(s.Fill)).Label(nameLabel).OnChange(func() {
+				d.dirty = true
 			})
-			ui.TextArea(a.profileContent).Key("profile-content-"+a.profileID).Disabled(saveBusy).Style(s.Font("monospace"), s.FontSize(12), s.Grow(1), s.Width(s.Fill)).Label(locales.In(a.language()).Configuration()).OnChange(func() {
-				a.profileDirty = true
+			ui.TextArea(d.content).Key("profile-content-"+d.id).Disabled(saveBusy).Style(s.Font("monospace"), s.FontSize(12), s.Grow(1), s.Width(s.Fill)).Label(locales.In(a.language()).Configuration()).OnChange(func() {
+				d.dirty = true
 			})
 			a.label(locales.In(a.language()).ConfigurationMayAffectTUNDNSRoutingAndListeners())
 		}
 
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-			if a.profileType != "remote" {
+			if d.typ != "remote" {
 				corePathField := a.settings.Field(func(st *storage.Settings) *string { return &st.CorePath })
 				transitionedButton(locales.In(a.language()).CheckConfiguration()).Disabled(func() bool {
 					a.busyRev.Get()
@@ -463,7 +471,7 @@ func (a *App) profileForm() {
 			ui.Spacer()
 			transitionedButton(locales.In(a.language()).Cancel()).OnClick(a.closeProfile)
 			saveAction := a.saveProfile
-			if a.profileType == "remote" {
+			if d.typ == "remote" {
 				saveAction = a.saveRemoteProfile
 			}
 			transitionedPrimaryButton(locales.In(a.language()).Save()).Disabled(saveBusy).OnClick(saveAction)
@@ -472,7 +480,11 @@ func (a *App) profileForm() {
 }
 
 func (a *App) saveProfile() {
-	id, name, text := a.profileID, tidy(a.profileName.Peek()), a.profileContent.Peek()
+	d := a.profile.draft
+	if d == nil {
+		return
+	}
+	id, name, text := d.id, tidy(d.name.Peek()), d.content.Peek()
 	if name == "" {
 		a.fail(errors.New(locales.In(a.language()).Required()))
 		return
@@ -483,8 +495,7 @@ func (a *App) saveProfile() {
 		profile, err = core.SaveProfileWithMetadata(a.root, core.Profile{ID: id, Type: "local"}, name, text)
 		return err
 	}, func() {
-		a.profileDirty = false
-		a.profileEditor.Set(false)
+		a.clearProfileDraft()
 		a.settings.Update(func(st *storage.Settings) { st.ProfileID = profile.ID })
 		a.saveSettings()
 		a.refreshLocal()
@@ -492,7 +503,11 @@ func (a *App) saveProfile() {
 }
 
 func (a *App) checkProfile() {
-	binary, text := a.settings.Peek().CorePath, a.profileContent.Peek()
+	d := a.profile.draft
+	if d == nil {
+		return
+	}
+	binary, text := a.settings.Peek().CorePath, d.content.Peek()
 	a.do("check-profile", func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()

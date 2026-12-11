@@ -15,7 +15,7 @@ import (
 
 func (a *App) filterLogs(entries []model.LogEntry, paused bool, query, level string) []model.LogEntry {
 	if paused {
-		entries = a.frozenLogs
+		entries = a.logState.frozen
 	}
 	result := make([]model.LogEntry, 0, len(entries))
 	q := strings.ToLower(query)
@@ -32,7 +32,7 @@ func (a *App) filterLogs(entries []model.LogEntry, paused bool, query, level str
 }
 
 func (a *App) visibleLogs() []model.LogEntry {
-	return a.filterLogs(a.snapshot.Peek().Logs, a.logsPaused.Peek(), a.logsQuery.Peek(), a.logLevel.Peek())
+	return a.filterLogs(a.snapshot.Peek().Logs, a.logState.paused.Peek(), a.logState.query.Peek(), a.logState.level.Peek())
 }
 
 func (a *App) logs() {
@@ -42,7 +42,7 @@ func (a *App) logs() {
 	all := locales.In(a.language()).All()
 	levelOption := ui.NewSignal(all)
 	ui.Watch(func() string {
-		lv := a.logLevel.Get()
+		lv := a.logState.level.Get()
 		if lv == "all" || lv == "" {
 			return all
 		}
@@ -54,18 +54,18 @@ func (a *App) logs() {
 	pageHeader(func() {
 		a.pageTitle(locales.In(a.language()).Logs(), func() {
 			transitionedButton(func() string {
-				if a.logsPaused.Get() {
+				if a.logState.paused.Get() {
 					return locales.In(a.language()).ResumeUpdates()
 				}
 				return locales.In(a.language()).PauseUpdates()
 			}).OnClick(func() {
-				next := !a.logsPaused.Peek()
+				next := !a.logState.paused.Peek()
 				if next {
-					a.frozenLogs = append([]model.LogEntry(nil), a.snapshot.Peek().Logs...)
+					a.logState.frozen = append([]model.LogEntry(nil), a.snapshot.Peek().Logs...)
 				} else {
-					a.frozenLogs = nil
+					a.logState.frozen = nil
 				}
-				a.logsPaused.Set(next)
+				a.logState.paused.Set(next)
 				if !next && logList != nil {
 					logList.ScrollToEnd()
 				}
@@ -92,18 +92,18 @@ func (a *App) logs() {
 			})
 		})
 
-		ui.Show(a.logsPaused.Get, func() {
+		ui.Show(a.logState.paused.Get, func() {
 			a.label(locales.In(a.language()).UpdatesArePausedThisIsAFrozenSnapshotResumeToSeeTheLatestLogs())
 		})
 
 		ui.Row().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
-			ui.SearchField(a.logsQuery).Key("log-query").Style(style.Grow(1), style.MinWidth(0)).Label(locales.In(a.language()).Search())
+			ui.SearchField(a.logState.query).Key("log-query").Style(style.Grow(1), style.MinWidth(0)).Label(locales.In(a.language()).Search())
 			ui.Select(levelOption, []string{all, "PANIC", "FATAL", "ERROR", "WARN", "INFO", "DEBUG", "TRACE"}).Key("log-level").Style(style.Width(110), style.NoShrink(true)).Label(locales.In(a.language()).LogLevel()).OnChange(func() {
 				selected := levelOption.Peek()
 				if selected == all {
-					a.logLevel.Set("all")
+					a.logState.level.Set("all")
 				} else {
-					a.logLevel.Set(selected)
+					a.logState.level.Set(selected)
 				}
 			})
 		})
@@ -113,12 +113,12 @@ func (a *App) logs() {
 
 	logsField := a.snapshot.Field(func(sn *api.Snapshot) *[]model.LogEntry { return &sn.Logs })
 	entries := ui.NewMemoFunc(func() []model.LogEntry {
-		paused := a.logsPaused.Get()
+		paused := a.logState.paused.Get()
 		var src []model.LogEntry
 		if !paused {
 			src = logsField.Get()
 		}
-		return a.filterLogs(src, paused, a.logsQuery.Get(), a.logLevel.Get())
+		return a.filterLogs(src, paused, a.logState.query.Get(), a.logState.level.Get())
 	}, nil)
 
 	ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Padding(0, pagePadding, pagePadding, pagePadding), style.Gap(12)).Children(func() {
@@ -134,7 +134,7 @@ func (a *App) logs() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Padding(5, 16, 5, 12), style.Align(style.Start)).Children(func() {
 				ui.Text(entry.Level.String()).Style(style.Font("monospace"), style.FontSize(10), style.Width(48), style.TextColor(color))
 				ui.Spans(func() []ui.Span {
-					return a.logSpans(a.redactSensitive(entry.Message), a.logsQuery.Get())
+					return a.logSpans(a.redactSensitive(entry.Message), a.logState.query.Get())
 				}).Style(style.Font("monospace"), style.FontSize(12), style.Grow(1)).Selectable()
 			})
 		}).FollowEnd().Style(style.Grow(1), style.Width(style.Fill), style.Background(colorCard), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(12))
