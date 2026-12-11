@@ -1,12 +1,14 @@
 package app
 
 import (
-	"fmt"
-	"github.com/xmdhs/boxpilot/locales"
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/xmdhs/boxpilot/internal/api"
+	"github.com/xmdhs/boxpilot/internal/storage"
+	"github.com/xmdhs/boxpilot/locales"
 )
 
 var pages = []struct{ id, key, icon string }{{"overview", "overview", "dashboard"}, {"groups", "groups", "folder"}, {"connections", "connections", "swap_vert"}, {"logs", "logs", "text_snippet"}, {"tools", "tools", "terminal"}, {"settings", "settings", "settings"}, {"core", "core", "memory"}}
@@ -33,167 +35,272 @@ func pageLabel(locale, key string) string {
 	}
 }
 
-func (a *App) view(c *ui.Context) {
-	dark := c.Theme().Dark
-	if a.settings.Theme == "light" {
-		dark = false
-	} else if a.settings.Theme == "dark" {
-		dark = true
+func (a *App) view() {
+	c := ui.Current()
+	type themeKey struct {
+		dark   bool
+		accent string
 	}
-	a.palette = makePalette(dark, a.settings.Accent)
-	c.SetTheme(a.palette.theme)
-	width, _ := c.Size()
-	compact := width <= compactBreakpoint
-	ui.Row(c).Fill().Background(a.palette.bg).Children(func() {
-		if !compact {
-			a.sidebar(c, false)
+	themeField := a.settings.Field(func(s *storage.Settings) *string { return &s.Theme })
+	accentField := a.settings.Field(func(s *storage.Settings) *string { return &s.Accent })
+	langField := a.settings.Field(func(s *storage.Settings) *string { return &s.Language })
+
+	ui.Watch(func() themeKey {
+		dark := c.Theme().Dark
+		theme := themeField.Get()
+		if theme == "light" {
+			dark = false
+		} else if theme == "dark" {
+			dark = true
 		}
-		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
-			a.toolbar(c, compact)
-			ui.Column(c.Key(a.page)).FillWidth().Grow(1).MinHeight(0).Padding(pagePadding).Gap(pageGap).Transition(pageTransition).Children(func() {
-				switch a.page {
-				case "overview":
-					a.overview(c)
-				case "groups":
-					a.groups(c)
-				case "connections":
-					a.connections(c)
-				case "logs":
-					a.logs(c)
-				case "tools":
-					a.tools(c)
-				case "core":
-					a.coreView(c)
-				case "settings":
-					a.settingsView(c)
-				}
+		return themeKey{dark: dark, accent: accentField.Get()}
+	}, func(k, _ themeKey) {
+		a.palette = makePalette(k.dark, k.accent)
+		c.SetTheme(a.palette.theme)
+	})
+
+	size := c.Size()
+	compact := ui.NewMemo(func() bool { return size.Get().Width <= compactBreakpoint })
+
+	ui.DynamicOn(func() string {
+		langField.Get()
+		return a.language()
+	}, func(_ string) {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background)).Children(func() {
+			ui.Show(func() bool { return !compact.Get() }, func() {
+				a.sidebar(false)
+			})
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
+				a.toolbar(compact)
+				ui.DynamicOn(a.page.Get, func(page string) {
+					ui.Column().Key(page).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Padding(pagePadding), style.Gap(pageGap), pageTransition).Children(func() {
+						switch page {
+						case "overview":
+							a.overview()
+						case "groups":
+							a.groups()
+						case "connections":
+							a.connections()
+						case "logs":
+							a.logs()
+						case "tools":
+							a.tools()
+						case "core":
+							a.coreView()
+						case "settings":
+							a.settingsView()
+						}
+					})
+				})
+			})
+		})
+		ui.Show(func() bool { return compact.Get() && a.compactMenu.Get() }, func() {
+			ui.Overlay(func() {
+				back := ui.Row().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.Background(style.RGBA(0, 0, 0, .3)), overlayTransition).Modal()
+				back.OverlayShortcut(0, ui.KeyEscape, func() { a.compactMenu.Set(false) })
+				back.Children(func() {
+					panel := ui.Column().Style(style.Width(sidebarWidth), style.Height(style.Fill), navigationDrawerTransition()).Children(func() { a.sidebar(true) })
+					panel.OnPressOutside(func() { a.compactMenu.Set(false) })
+				})
+			})
+		})
+		a.dialogs()
+		ui.Show(a.closing.Get, func() {
+			ui.Overlay(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background.Alpha(.95)), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Modal().Children(func() {
+					ui.Spinner()
+					ui.Text(locales.In(a.language()).ServiceStopping())
+				})
 			})
 		})
 	})
-	if compact && a.compactMenu {
-		ui.Overlay(c, func() {
-			back := ui.Row(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, .3)).Modal().Transition(overlayTransition)
-			back.Children(func() {
-				panel := ui.Column(c).Width(sidebarWidth).FillHeight().Transition(navigationDrawerTransition()).Children(func() { a.sidebar(c, true) })
-				if panel.PressedOutside() || back.OverlayShortcut(0, ui.KeyEscape) {
-					a.compactMenu = false
-				}
-			})
-		})
-	}
-	a.dialogs(c)
-	if a.closing {
-		ui.Overlay(c, func() {
-			ui.Column(c).Fill().Background(a.palette.bg.Alpha(.95)).Modal().Center().Gap(12).Children(func() {
-				ui.Spinner(c)
-				ui.Text(c, locales.In(a.language()).ServiceStopping())
-			})
-		})
-	}
 }
 
-func (a *App) sidebar(c *ui.Context, showServerPicker bool) {
-	p := a.palette
-	ui.Column(c).Width(sidebarWidth).Shrink(0).FillHeight().Background(p.surface).Padding(16, 12).Gap(6).BorderWidth(0, 1, 0, 0).BorderColor(p.border).Children(func() {
-		ui.Column(c).Padding(12, 14, 26).Gap(2).Children(func() {
-			ui.Text(c, "BoxPilot").Font("Source Serif 4, Georgia, serif").FontSize(23).FontWeight(560)
+func (a *App) sidebar(showServerPicker bool) {
+	ui.Column().Style(
+		style.Width(sidebarWidth),
+		style.NoShrink(true),
+		style.Height(style.Fill),
+		style.Background(style.Palette.Surface),
+		style.Padding(16, 12),
+		style.Gap(6),
+		style.BorderColor(style.Palette.Border),
+		style.BorderWidth(0, 1, 0, 0),
+	).Children(func() {
+		ui.Column().Style(style.Padding(12, 14, 26), style.Gap(2)).Children(func() {
+			ui.Text("BoxPilot").Style(style.Font("Source Serif 4, Georgia, serif"), style.FontSize(23), style.FontWeight(560))
 		})
 		for _, page := range pages {
 			page := page
-			b := ui.ButtonBase(c.Key(page.id)).FillWidth().Height(38).Radius(10).PaddingX(14).Label(pageLabel(a.language(), page.key)).Transition(interactionTransition)
-			color := p.muted
-			if a.page == page.id {
-				b.Background(p.soft)
-				color = p.accent
-			} else if b.Hovered() {
-				b.Background(p.hover)
-			}
-			b.TextColor(color).Children(func() {
-				ui.Icon(c, icons[page.icon]).Size(17, 17)
-				ui.Text(c, pageLabel(a.language(), page.key)).FontSize(13).FontWeight(500).Grow(1)
+			b := ui.ButtonBase().Key(page.id).Label(pageLabel(a.language(), page.key)).Style(
+				style.Width(style.Fill),
+				style.Height(38),
+				style.Radius(10),
+				style.Padding(0, 14, 0, 14),
+				style.Gap(12),
+				style.Hover(style.Background(style.Palette.SurfaceHover)),
+				style.Background(func() style.Color {
+					if a.page.Get() == page.id {
+						return style.Palette.SurfacePressed
+					}
+					return style.Color{}
+				}),
+				style.TextColor(func() style.Color {
+					if a.page.Get() == page.id {
+						return style.Palette.Accent
+					}
+					return style.Palette.TextMuted
+				}),
+				interactionTransition,
+			)
+			b.Children(func() {
+				ui.Icon(icons[page.icon]).Style(style.Width(17), style.Height(17))
+				ui.Text(pageLabel(a.language(), page.key)).Style(style.FontSize(13), style.FontWeight(500), style.Grow(1))
 			})
-			b.Gap(12).OnClick(func() { a.page = page.id; a.compactMenu = false })
+			b.OnClick(func() { a.page.Set(page.id); a.compactMenu.Set(false) })
 		}
-		ui.Spacer(c)
-		ui.Column(c).Padding(12).Gap(10).BorderWidth(1, 0, 0, 0).BorderColor(p.border).Children(func() {
+		ui.Spacer()
+		ui.Column().Style(style.Padding(12), style.Gap(10), style.BorderColor(style.Palette.Border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
 			if showServerPicker {
-				a.serverPicker(c, true)
+				a.serverPicker(true)
 			}
-			ui.Row(c).Gap(6).Children(func() {
-				a.pill(c, a.phaseLabel(), a.statusColor(a.snapshot.Phase))
-				if a.snapshot.Version != "" {
-					a.label(c, a.snapshot.Version).FontSize(10)
-				}
+			phase := a.snapshot.Field(func(sn *api.Snapshot) *string { return &sn.Phase })
+			version := a.snapshot.Field(func(sn *api.Snapshot) *string { return &sn.Version })
+			ui.Row().Style(style.Gap(6)).Children(func() {
+				a.pillDyn(func() string {
+					return a.phaseLabelFor(phase.Get())
+				}, func() style.Color {
+					return a.statusColor(phase.Get())
+				})
+				ui.Show(func() bool {
+					return version.Get() != ""
+				}, func() {
+					a.labelDyn(version.Get).Style(style.FontSize(10))
+				})
 			})
-			transitionedButton(c, locales.In(a.language()).Quit()).FillWidth().OnClick(mygo.App.Quit)
+			transitionedButton(locales.In(a.language()).Quit()).Style(style.Width(style.Fill)).OnClick(mygo.App.Quit)
 		})
 	})
 }
 
-func (a *App) serverPicker(c *ui.Context, compact bool) {
-	choices := []string{locales.In(a.language()).ThisComputer()}
-	ids := []string{localID}
-	for _, server := range a.settings.Servers {
+func (a *App) serverPickerOptions(servers []storage.Server) (choices, ids []string) {
+	choices = []string{locales.In(a.language()).ThisComputer()}
+	ids = []string{localID}
+	for _, server := range servers {
 		choices = append(choices, server.Name+" · "+server.ID[:min(6, len(server.ID))])
 		ids = append(ids, server.ID)
 	}
-	choice := choices[0]
-	for i, id := range ids {
-		if id == a.settings.ActiveID {
-			choice = choices[i]
+	return choices, ids
+}
+
+func (a *App) serverPicker(compact bool) {
+	serversField := a.settings.Field(func(s *storage.Settings) *[]storage.Server { return &s.Servers })
+	activeIDField := a.settings.Field(func(s *storage.Settings) *string { return &s.ActiveID })
+	choice := ui.NewSignal("")
+	ui.Watch(func() string {
+		choices, ids := a.serverPickerOptions(serversField.Get())
+		activeID := activeIDField.Get()
+		selected := choices[0]
+		for i, id := range ids {
+			if id == activeID {
+				selected = choices[i]
+				break
+			}
 		}
-	}
+		return selected
+	}, func(v, _ string) {
+		choice.Set(v)
+	})
 	pickerWidth := float32(200)
 	if compact {
 		pickerWidth = 150
 	}
-	if ui.Select(c.Key("active-server"), &choice, choices).Width(pickerWidth).Label(locales.In(a.language()).Servers()).Changed() {
+	ui.Select(choice, func() []string {
+		choices, _ := a.serverPickerOptions(serversField.Get())
+		return choices
+	}).Key("active-server").Style(style.Width(pickerWidth)).Label(locales.In(a.language()).Servers()).OnChange(func() {
+		selected := choice.Peek()
+		choices, ids := a.serverPickerOptions(a.settings.Peek().Servers)
 		for i, label := range choices {
-			if label == choice {
+			if label == selected {
 				a.activate(ids[i])
 				break
 			}
 		}
-	}
-}
-
-func (a *App) toolbar(c *ui.Context, compact bool) {
-	ui.Row(c).FillWidth().Height(52).PaddingX(20).Gap(12).AlignItems(ui.Center).Background(a.palette.bg).BorderWidth(0, 0, 1, 0).BorderColor(a.palette.border).Children(func() {
-		if compact {
-			a.iconButton(c, "navigation", locales.In(a.language()).ToggleNavigation(), "☰", func() { a.compactMenu = !a.compactMenu })
-		}
-		ui.Text(c, pageLabel(a.language(), a.page)).Font("Source Serif 4, Georgia, serif").FontSize(20).FontWeight(560).TextColor(a.palette.text)
-		ui.Spacer(c)
-		if !compact {
-			a.serverPicker(c, false)
-		}
-		if a.settings.ActiveID == localID || a.settings.ActiveID == "" {
-			if a.coreState.Phase == "running" {
-				transitionedButton(c, locales.In(a.language()).Stop()).Disabled(a.busy["core-start"] || a.busy["core-stop"] || a.closing).OnClick(a.toggleCore)
-			} else {
-				transitionedPrimaryButton(c, locales.In(a.language()).Start()).Disabled(a.busy["core-start"] || a.busy["core-stop"] || a.closing).OnClick(a.toggleCore)
-			}
-		} else {
-			a.iconButton(c, "reconnect", locales.In(a.language()).Retry(), "↻", func() { a.activate(a.settings.ActiveID) })
-		}
-		if a.page == "overview" {
-			a.iconButton(c, "manage-cards", locales.In(a.language()).DashboardItems(), "⚙", func() { a.cardDialog = true })
-		}
 	})
 }
+
+func (a *App) toolbar(compact *ui.Memo[bool]) {
+	ui.Row().Style(
+		style.Width(style.Fill),
+		style.Height(52),
+		style.Padding(0, 20, 0, 20),
+		style.Gap(12),
+		style.Align(style.Center),
+		style.Background(style.Palette.Background),
+		style.BorderColor(style.Palette.Border),
+		style.BorderWidth(0, 0, 1, 0),
+	).Children(func() {
+		ui.Show(compact.Get, func() {
+			a.iconButton("navigation", locales.In(a.language()).ToggleNavigation(), "☰", func() {
+				a.compactMenu.Set(!a.compactMenu.Peek())
+			})
+		})
+		ui.Text(func() string { return pageLabel(a.language(), a.page.Get()) }).Style(
+			style.Font("Source Serif 4, Georgia, serif"),
+			style.FontSize(20),
+			style.FontWeight(560),
+			style.TextColor(style.Palette.Text),
+		)
+		ui.Spacer()
+		ui.Show(func() bool { return !compact.Get() }, func() {
+			a.serverPicker(false)
+		})
+		activeIDField := a.settings.Field(func(s *storage.Settings) *string { return &s.ActiveID })
+		ui.Dynamic(func() {
+			activeID := activeIDField.Get()
+			a.coreRev.Get()
+			if activeID == localID || activeID == "" {
+				if a.coreState.Phase == "running" {
+					transitionedButton(locales.In(a.language()).Stop()).Disabled(func() bool {
+						a.busyRev.Get()
+						return a.busy["core-start"] || a.busy["core-stop"] || a.closing.Get()
+					}).OnClick(a.toggleCore)
+				} else {
+					transitionedPrimaryButton(locales.In(a.language()).Start()).Disabled(func() bool {
+						a.busyRev.Get()
+						return a.busy["core-start"] || a.busy["core-stop"] || a.closing.Get()
+					}).OnClick(a.toggleCore)
+				}
+			} else {
+				a.iconButton("reconnect", locales.In(a.language()).Retry(), "↻", func() { a.activate(a.settings.Peek().ActiveID) })
+			}
+		})
+		ui.Show(func() bool { return a.page.Get() == "overview" }, func() {
+			a.iconButton("manage-cards", locales.In(a.language()).DashboardItems(), "⚙", func() { a.cardDialog.Set(true) })
+		})
+	})
+}
+
 func (a *App) activeName() string {
-	if a.settings.ActiveID == localID || a.settings.ActiveID == "" {
+	settings := a.settings.Peek()
+	if settings.ActiveID == localID || settings.ActiveID == "" {
 		return locales.In(a.language()).ThisComputer()
 	}
-	for _, s := range a.settings.Servers {
-		if s.ID == a.settings.ActiveID {
+	for _, s := range settings.Servers {
+		if s.ID == settings.ActiveID {
 			return s.Name
 		}
 	}
 	return "BoxPilot"
 }
+
 func (a *App) phaseLabel() string {
-	switch a.snapshot.Phase {
+	return a.phaseLabelFor(a.snapshot.Peek().Phase)
+}
+
+func (a *App) phaseLabelFor(phase string) string {
+	switch phase {
 	case "active":
 		return locales.In(a.language()).Connected()
 	case "connecting":
@@ -203,50 +310,98 @@ func (a *App) phaseLabel() string {
 	}
 	return locales.In(a.language()).Unavailable()
 }
-func (a *App) streamBanner(c *ui.Context) {
-	if a.snapshot.Error != "" {
-		ui.Text(c, a.redactSensitive(a.snapshot.Error)).FontSize(12).TextColor(a.palette.danger).Background(a.palette.danger.Alpha(.08)).Padding(12).Radius(10).FillWidth().Selectable()
-	}
-	if a.snapshot.Phase == "connecting" {
-		ui.Row(c).Gap(10).Children(func() {
-			ui.Spinner(c).Size(15, 15)
-			a.label(c, locales.In(a.language()).Connecting())
-		})
-	}
-}
-func (a *App) pageTitle(c *ui.Context, _ string, actions func()) {
-	if actions != nil {
-		ui.Row(c).FillWidth().Gap(8).Wrap().Justify(ui.End).Children(actions)
-	}
-	a.streamBanner(c)
-}
-func (a *App) dialogs(c *ui.Context) {
-	services := c.Services()
-	a.serverForm(c)
-	a.profileForm(c)
-	a.cardManager(c)
-	ui.DialogBase(c.Key("error-dialog"), &a.errorOpen, func(back, panel ui.Element) {
-		animateDialog(back, panel)
-		back.Background(ui.RGBA(0, 0, 0, .32))
-		panel.Width(480).MaxWidthPercent(94).Padding(24).Radius(20).Background(a.palette.card).Gap(16)
-		ui.Text(c, locales.In(a.language()).Error()).FontSize(20).Bold()
-		ui.Scroll(c).MaxHeight(300).Children(func() { ui.Text(c, a.errorText).Selectable().Font("monospace").FontSize(12) })
-		ui.Row(c).Gap(10).Justify(ui.End).Children(func() {
-			transitionedButton(c, locales.In(a.language()).Copy()).OnClick(func() { services.WriteClipboard(a.errorText) })
-			transitionedPrimaryButton(c, locales.In(a.language()).Ok()).OnClick(func() { a.errorOpen = false })
+
+func (a *App) streamBanner() {
+	errField := a.snapshot.Field(func(sn *api.Snapshot) *string { return &sn.Error })
+	phaseField := a.snapshot.Field(func(sn *api.Snapshot) *string { return &sn.Phase })
+	ui.Show(func() bool {
+		return errField.Get() != ""
+	}, func() {
+		ui.Text(func() string {
+			return a.redactSensitive(errField.Get())
+		}).Style(
+			style.FontSize(12),
+			style.TextColor(style.Palette.Danger),
+			style.Background(style.Palette.Danger.Alpha(.08)),
+			style.Padding(12),
+			style.Radius(10),
+			style.Width(style.Fill),
+		).Selectable()
+	})
+	ui.Show(func() bool {
+		return phaseField.Get() == "connecting"
+	}, func() {
+		ui.Row().Style(style.Gap(10)).Children(func() {
+			ui.Spinner().Style(style.Width(15), style.Height(15))
+			a.label(locales.In(a.language()).Connecting())
 		})
 	})
-	ui.DialogBase(c.Key("confirm-dialog"), &a.confirmOpen, func(back, panel ui.Element) {
+}
+
+func (a *App) pageTitle(_ string, actions func()) {
+	if actions != nil {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true), style.Justify(style.End)).Children(actions)
+	}
+	a.streamBanner()
+}
+
+func (a *App) dialogs() {
+	c := ui.Current()
+	a.serverForm()
+	a.profileForm()
+	a.cardManager()
+
+	ui.DialogBase(a.errorOpen, func(back, panel ui.Element) {
 		animateDialog(back, panel)
-		back.Background(ui.RGBA(0, 0, 0, .32))
-		panel.Width(480).MaxWidthPercent(94).Padding(24).Radius(20).Background(a.palette.card).Gap(16)
-		ui.Text(c, a.confirmTitle).FontSize(20).Bold()
-		ui.Text(c, a.confirmMessage)
-		ui.Row(c).Justify(ui.End).Gap(10).Children(func() {
-			transitionedButton(c, locales.In(a.language()).Cancel()).OnClick(func() { a.confirmOpen = false })
-			transitionedPrimaryButton(c, a.confirmButtonLabel()).OnClick(func() {
+		back.Style(dialogBackdropStyle)
+		panel.Style(
+			style.Width(480),
+			style.MaxWidth(style.Percent(94)),
+			style.Padding(24),
+			style.Radius(20),
+			style.Background(colorCard),
+			style.Gap(16),
+		)
+		ui.Text(locales.In(a.language()).Error()).Style(style.FontSize(20), style.FontWeight(style.Bold))
+		ui.ScrollView().Style(style.MaxHeight(300)).Children(func() {
+			ui.Text(func() string {
+				a.dialogRev.Get()
+				return a.errorText
+			}).Selectable().Style(style.Font("monospace"), style.FontSize(12))
+		})
+		ui.Row().Style(style.Gap(10), style.Justify(style.End)).Children(func() {
+			transitionedButton(locales.In(a.language()).Copy()).OnClick(func() { c.WriteClipboard(a.errorText) })
+			transitionedPrimaryButton(locales.In(a.language()).Ok()).OnClick(func() { a.errorOpen.Set(false) })
+		})
+	})
+
+	ui.DialogBase(a.confirmOpen, func(back, panel ui.Element) {
+		animateDialog(back, panel)
+		back.Style(dialogBackdropStyle)
+		panel.Style(
+			style.Width(480),
+			style.MaxWidth(style.Percent(94)),
+			style.Padding(24),
+			style.Radius(20),
+			style.Background(colorCard),
+			style.Gap(16),
+		)
+		ui.Text(func() string {
+			a.dialogRev.Get()
+			return a.confirmTitle
+		}).Style(style.FontSize(20), style.FontWeight(style.Bold))
+		ui.Text(func() string {
+			a.dialogRev.Get()
+			return a.confirmMessage
+		})
+		ui.Row().Style(style.Justify(style.End), style.Gap(10)).Children(func() {
+			transitionedButton(locales.In(a.language()).Cancel()).OnClick(func() { a.confirmOpen.Set(false) })
+			transitionedPrimaryButton(func() string {
+				a.dialogRev.Get()
+				return a.confirmButtonLabel()
+			}).OnClick(func() {
 				action := a.confirmAction
-				a.confirmOpen = false
+				a.confirmOpen.Set(false)
 				a.confirmAction = nil
 				if action != nil {
 					action()
@@ -255,11 +410,18 @@ func (a *App) dialogs(c *ui.Context) {
 		})
 	})
 }
-func (a *App) unsupported(c *ui.Context, stream string) {
-	if err := a.snapshot.StreamErrors[stream]; err != "" {
-		ui.Text(c, fmt.Sprintf("%s: %s", stream, err)).FontSize(12).TextColor(a.palette.danger).Selectable()
-	}
+
+func (a *App) unsupported(stream string) {
+	streamErr := a.snapshot.Select(func(sn *api.Snapshot) string { return sn.StreamErrors[stream] })
+	ui.Show(func() bool {
+		return streamErr.Get() != ""
+	}, func() {
+		ui.Text(func() string {
+			return stream + ": " + streamErr.Get()
+		}).Style(style.FontSize(12), style.TextColor(style.Palette.Danger)).Selectable()
+	})
 }
+
 func includes(s []string, value string) bool {
 	for _, v := range s {
 		if v == value {
@@ -268,6 +430,7 @@ func includes(s []string, value string) bool {
 	}
 	return false
 }
+
 func remove(s []string, value string) []string {
 	out := make([]string, 0, len(s))
 	for _, v := range s {
@@ -277,4 +440,5 @@ func remove(s []string, value string) []string {
 	}
 	return out
 }
+
 func tidy(s string) string { return strings.TrimSpace(s) }

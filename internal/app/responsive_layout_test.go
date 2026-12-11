@@ -7,12 +7,13 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xmdhs/boxpilot/internal/core"
 	"github.com/xmdhs/boxpilot/internal/storage"
 )
 
-func layoutControl(t *testing.T, tt *ui.Tester, role ui.Role, name string, width, height float32) ui.AccessInfo {
+func layoutControl(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string, width, height float32) ui.AccessInfo {
 	t.Helper()
 	info, ok := tt.AccessByRole(role, name)
 	if !ok || info.Offscreen || !serverFormContains(ui.Rect{W: width, H: height}, info.Bounds) {
@@ -26,9 +27,9 @@ func TestNarrowPageActionsAndConnectionFilters(t *testing.T) {
 		for _, width := range []int{480, 720, 721, 820, 1140} {
 			t.Run(fmt.Sprintf("%s/%d", language, width), func(t *testing.T) {
 				a := fixture(t)
-				a.settings.Language = language
-				a.page = "logs"
-				tt := ui.NewTester(a.view, width, 640)
+				a.settings.Update(func(s *storage.Settings) { s.Language = language })
+				a.page.Set("logs")
+				tt := ui.NewTester(a.view, float32(width), 640)
 				for _, name := range []string{locales.In(a.language()).PauseUpdates(), locales.In(a.language()).CopyLogs(), locales.In(a.language()).ClearLogs()} {
 					layoutControl(t, tt, ui.RoleButton, name, float32(width), 640)
 				}
@@ -43,7 +44,7 @@ func TestNarrowPageActionsAndConnectionFilters(t *testing.T) {
 					tt.Key(0, ui.KeyEscape)
 					tt.Frame()
 				}
-				a.page = "connections"
+				a.page.Set("connections")
 				tt.Frame()
 				search := layoutControl(t, tt, ui.RoleTextField, locales.In(a.language()).Search(), float32(width), 640)
 				filter := layoutControl(t, tt, ui.RolePopUpButton, locales.In(a.language()).State(), float32(width), 640)
@@ -63,23 +64,23 @@ func TestNarrowPageActionsAndConnectionFilters(t *testing.T) {
 
 func TestActivateForStartDoesNotNavigateToCore(t *testing.T) {
 	a := fixture(t)
-	a.page = "overview"
+	a.page.Set("overview")
 	a.coreState = core.State{Phase: "stopped"}
 	a.activateForStart(localID)
-	if a.page != "overview" {
-		t.Fatalf("starting the local core navigated away from overview: %q", a.page)
+	if a.page.Peek() != "overview" {
+		t.Fatalf("starting the local core navigated away from overview: %q", a.page.Peek())
 	}
 }
 
 func TestProfilesAreManagedFromOverviewInsteadOfCorePage(t *testing.T) {
 	a := fixture(t)
 	a.profiles = []core.Profile{{ID: "home-profile", Name: "Home profile", Type: "local"}}
-	a.settings.ProfileID = "home-profile"
+	a.settings.Update(func(s *storage.Settings) { s.ProfileID = "home-profile" })
 	tt := ui.NewTester(a.view, 1140, 900)
 	if !tt.HasText("Home profile") || !tt.HasText(locales.In(a.language()).NewProfile()) {
 		t.Fatal("overview does not show profile management")
 	}
-	a.page = "core"
+	a.page.Set("core")
 	tt.Frame()
 	if tt.HasText("Home profile") {
 		t.Fatal("core page still shows profiles in the old location")
@@ -92,12 +93,12 @@ func TestOverviewOmitsOnboardingAndStartStaysOnOverview(t *testing.T) {
 			for _, width := range []int{480, 1140} {
 				t.Run(fmt.Sprint(width), func(t *testing.T) {
 					a := fixture(t)
-					a.settings.Language = language
-					a.settings.Servers = nil
+					a.settings.Update(func(s *storage.Settings) { s.Language = language })
+					a.settings.Update(func(s *storage.Settings) { s.Servers = nil })
 					a.profiles = nil
 					a.coreState = core.State{Phase: "stopped"}
 					a.manager = core.NewManager(t.TempDir(), nil)
-					tt := ui.NewTester(a.view, width, 640)
+					tt := ui.NewTester(a.view, float32(width), 640)
 					for _, text := range []string{
 						locales.In(a.language()).GetStartedWithBoxPilot(),
 						locales.In(a.language()).ConnectToARemoteServer(),
@@ -112,8 +113,8 @@ func TestOverviewOmitsOnboardingAndStartStaysOnOverview(t *testing.T) {
 					if err := tt.Click(start); err != nil {
 						t.Fatal(err)
 					}
-					if a.page != "overview" {
-						t.Fatalf("start action navigated away from overview: %q", a.page)
+					if a.page.Peek() != "overview" {
+						t.Fatalf("start action navigated away from overview: %q", a.page.Peek())
 					}
 				})
 			}
@@ -128,8 +129,10 @@ func TestOverviewCardsUseVersion003CardBasis(t *testing.T) {
 	}{{480, 1}, {720, 2}, {721, 1}, {820, 1}, {1140, 2}} {
 		t.Run(fmt.Sprint(tc.width), func(t *testing.T) {
 			a := fixture(t)
-			a.settings.Servers = []storage.Server{{ID: "remote", Name: "Remote", URL: "https://example.com"}}
-			tt := ui.NewTester(a.view, tc.width, 1000)
+			a.settings.Update(func(s *storage.Settings) {
+				s.Servers = []storage.Server{{ID: "remote", Name: "Remote", URL: "https://example.com"}}
+			})
+			tt := ui.NewTester(a.view, float32(tc.width), 1000)
 			upload, ok := tt.Find("Dashboard card: Upload")
 			if !ok || upload.W <= 0 {
 				t.Fatal("missing upload card")
@@ -156,8 +159,8 @@ func TestGroupsWrapWithinTheirContainer(t *testing.T) {
 	for _, width := range []int{480, 720, 721, 820, 1140} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			a := fixture(t)
-			a.page = "groups"
-			tt := ui.NewTester(a.view, width, 780)
+			a.page.Set("groups")
+			tt := ui.NewTester(a.view, float32(width), 780)
 			for _, name := range []string{"Tokyo", "Singapore", "Direct"} {
 				item := layoutControl(t, tt, ui.RoleButton, name, float32(width), 780)
 				if item.Bounds.W < groupItemMinWidth(float32(width)) {
@@ -171,9 +174,9 @@ func TestGroupsWrapWithinTheirContainer(t *testing.T) {
 func TestRemoteProfileDialogExplainsFieldsAndFitsContent(t *testing.T) {
 	a := fixture(t)
 	a.profileType = "remote"
-	a.profileEditor = true
-	a.profileName = "Remote profile"
-	a.profileRemoteURL = "https://example.com/config.json"
+	a.profileEditor.Set(true)
+	a.profileName.Set("Remote profile")
+	a.profileRemoteURL.Set("https://example.com/config.json")
 	tt := ui.NewTester(a.profileForm, 900, 780)
 	dialog, ok := tt.AccessByRole(ui.RoleDialog, "")
 	if !ok || dialog.Bounds.H >= 560 {
@@ -193,15 +196,17 @@ func TestProfileSelectionDoesNotChangeRunningProfile(t *testing.T) {
 	for _, language := range []string{"en", "zh-Hans"} {
 		t.Run(language, func(t *testing.T) {
 			a := fixture(t)
-			a.settings.Language = language
+			a.settings.Update(func(s *storage.Settings) { s.Language = language })
 			a.palette = makePalette(false, "blue")
 			a.profiles = []core.Profile{{ID: "running", Name: "Running config", Type: "remote"}, {ID: "next", Name: "Next config", Type: "local"}}
-			a.coreProfileID, a.settings.ProfileID = "running", "running"
-			tt := ui.NewTester(func(c *ui.Context) {
+			a.coreProfileID = "running"
+			a.settings.Update(func(s *storage.Settings) { s.ProfileID = "running" })
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				c.SetTheme(a.palette.theme)
-				ui.Column(c).Fill().Padding(20).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20)).Children(func() {
 					for _, p := range a.profiles {
-						a.profileRow(c, p)
+						a.profileRow(p)
 					}
 				})
 			}, 480, 600)
@@ -209,10 +214,10 @@ func TestProfileSelectionDoesNotChangeRunningProfile(t *testing.T) {
 			if err := tt.Click(selectName); err != nil {
 				t.Fatal(err)
 			}
-			if a.settings.ProfileID != "next" || a.coreProfileID != "running" || a.runningProfileName() != "Running config" {
+			if a.settings.Peek().ProfileID != "next" || a.coreProfileID != "running" || a.runningProfileName() != "Running config" {
 				t.Fatal("selection replaced the actual running profile")
 			}
-			if a.errorOpen {
+			if a.errorOpen.Peek() {
 				t.Fatal("selecting a profile displayed a notification")
 			}
 			if !tt.HasText(locales.In(a.language()).Running()) || !tt.HasText(locales.In(a.language()).SelectedNextStart()) {
@@ -224,17 +229,17 @@ func TestProfileSelectionDoesNotChangeRunningProfile(t *testing.T) {
 			if err := tt.Click(locales.In(a.language()).ProfileActions() + ": Running config"); err != nil {
 				t.Fatal(err)
 			}
-			if err := tt.ChooseMenuItem(locales.In(a.language()).DeleteProfile()); err == nil {
-				t.Fatal("running configuration can be deleted")
+			if item, ok := tt.AccessByRole(ui.RoleMenuItem, locales.In(a.language()).DeleteProfile()); !ok || !item.Disabled {
+				t.Fatalf("running configuration can be deleted: ok=%t item=%+v", ok, item)
 			}
-			tt.CloseMenu()
+			tt.Key(0, ui.KeyEscape)
 			if err := tt.Click(locales.In(a.language()).ProfileActions() + ": Next config"); err != nil {
 				t.Fatal(err)
 			}
-			if err := tt.ChooseMenuItem(locales.In(a.language()).DeleteProfile()); err != nil {
+			if err := tt.Click(locales.In(a.language()).DeleteProfile()); err != nil {
 				t.Fatal(err)
 			}
-			if !a.confirmOpen || a.confirmMessage != "Next config" {
+			if !a.confirmOpen.Peek() || a.confirmMessage != "Next config" {
 				t.Fatal("delete did not require confirmation")
 			}
 		})
@@ -246,13 +251,13 @@ func TestDeleteProfileRechecksActualRun(t *testing.T) {
 	p := core.Profile{ID: "profile", Name: "Config"}
 	a.coreState.Phase = "stopped"
 	a.deleteProfile(p)
-	if !a.confirmOpen {
+	if !a.confirmOpen.Peek() {
 		t.Fatal("missing confirmation")
 	}
 	a.coreState.Phase, a.coreProfileID = "running", p.ID
-	a.settings.ProfileID = "another"
+	a.settings.Update(func(s *storage.Settings) { s.ProfileID = "another" })
 	a.confirmAction()
-	if !a.errorOpen || a.busy["delete-profile"] {
+	if !a.errorOpen.Peek() || a.busy["delete-profile"] {
 		t.Fatal("stale confirmation deleted running profile")
 	}
 }
@@ -260,9 +265,9 @@ func TestDeleteProfileRechecksActualRun(t *testing.T) {
 func TestCoreManagementCollapsesWithoutHidingDownload(t *testing.T) {
 	a := fixture(t)
 	a.palette = makePalette(false, "blue")
-	a.settings.CorePath = "/test/sing-box"
-	a.coreManagerOpen = false
-	tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(a.palette.theme); a.coreManagementCard(c) }, 480, 600)
+	a.settings.Update(func(s *storage.Settings) { s.CorePath = "/test/sing-box" })
+	a.coreManagerOpen.Set(false)
+	tt := ui.NewTester(func() { c := ui.Current(); c.SetTheme(a.palette.theme); a.coreManagementCard() }, 480, 600)
 	if tt.HasText("Existing binary path") {
 		t.Fatal("advanced settings were not collapsed")
 	}
@@ -278,6 +283,7 @@ func TestCoreManagementCollapsesWithoutHidingDownload(t *testing.T) {
 	a.busy["install"] = true
 	canceled := false
 	a.jobs["install"] = func() { canceled = true }
+	a.touchBusy()
 	tt.Frame()
 	layoutControl(t, tt, ui.RoleButton, "Cancel download", 480, 600)
 	if err := tt.Click("Cancel download"); err != nil || !canceled {
@@ -289,8 +295,8 @@ func TestLogCopyFeedbackReportsFailure(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprint(fail), func(t *testing.T) {
 			a := fixture(t)
-			a.page = "logs"
-			a.logsQuery = "Started"
+			a.page.Set("logs")
+			a.logsQuery.Set("Started")
 			tt := ui.NewTester(a.view, 480, 640)
 			if fail {
 				tt.FailClipboard(errors.New("clipboard busy"))
@@ -299,10 +305,10 @@ func TestLogCopyFeedbackReportsFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			if fail {
-				if !a.errorOpen {
+				if !a.errorOpen.Peek() {
 					t.Fatal("failed copy displayed success")
 				}
-			} else if a.errorOpen || !strings.Contains(tt.Clipboard(), "Started local API") || strings.Contains(tt.Clipboard(), "网络") {
+			} else if a.errorOpen.Peek() || !strings.Contains(tt.Clipboard(), "Started local API") || strings.Contains(tt.Clipboard(), "网络") {
 				t.Fatalf("copy should complete silently with filtered content: clipboard=%q", tt.Clipboard())
 			}
 		})

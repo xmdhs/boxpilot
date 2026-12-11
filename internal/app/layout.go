@@ -21,12 +21,12 @@ func groupItemMinWidth(windowWidth float32) float32 {
 }
 
 // 页面操作区统一按壳层分配的内容宽度决定是否堆叠，网格则交给弹性布局实际换行。
-func pageContentWidth(c *ui.Context) float32 {
-	width, _ := c.Size()
+func pageContentWidth() float32 {
+	width := ui.Current().Size().Get().Width
 	if width > compactBreakpoint {
 		width -= sidebarWidth
 	}
 	return max(0, width-2*pagePadding)
 }
 
-func narrowPage(c *ui.Context) bool { return pageContentWidth(c) < actionBreakpoint }
+func narrowPage() bool { return pageContentWidth() < actionBreakpoint }

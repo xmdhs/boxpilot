@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -14,17 +15,19 @@ func TestPageMotionRespectsReducedMotionAndSettles(t *testing.T) {
 			name = "reduced"
 		}
 		t.Run(name, func(t *testing.T) {
-			page := "first"
-			tt := ui.NewTesterWith(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() {
-					ui.Box(c.Key(page)).Size(100, 80).Label("page").Background(ui.Hex("#007aff")).Transition(pageTransition)
+			page := ui.NewSignal("first")
+			tt := ui.NewTesterWith(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					ui.DynamicOn(page.Get, func(p string) {
+						ui.Box().Key(p).Style(s.Width(100), s.Height(80), s.Background(s.Hex("#007aff")), pageTransition).Label("page")
+					})
 				})
 			}, 240, 180, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: reduced}})
 			rest, ok := tt.Find("page")
 			if !ok {
 				t.Fatal("页面不存在")
 			}
-			page = "second"
+			page.Set("second")
 			tt.Frame()
 			start, ok := tt.Find("page")
 			if !ok || start.W != rest.W || start.H != rest.H {
@@ -41,7 +44,7 @@ func TestPageMotionRespectsReducedMotionAndSettles(t *testing.T) {
 			if !ok || end != rest {
 				t.Fatalf("动画结束后页面未恢复布局位置：rest=%+v end=%+v", rest, end)
 			}
-			if tt.FramePending() {
+			if tt.FrameRequested() {
 				t.Fatal("动画结束后仍在请求刷新")
 			}
 		})
@@ -49,16 +52,27 @@ func TestPageMotionRespectsReducedMotionAndSettles(t *testing.T) {
 }
 
 func TestInteractionMotionOnlyAnimatesColors(t *testing.T) {
-	selected := false
-	tt := ui.NewTester(func(c *ui.Context) {
-		color, width := ui.Hex("#007aff"), float32(80)
-		if selected {
-			color, width = ui.Hex("#62ba46"), 100
-		}
-		ui.Box(c).Size(width, 40).Label("control").Background(color).Transition(interactionTransition)
+	selected := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		ui.Box().Style(
+			s.Width(func() s.Length {
+				if selected.Get() {
+					return s.Px(100)
+				}
+				return s.Px(80)
+			}),
+			s.Height(40),
+			s.Background(func() s.Color {
+				if selected.Get() {
+					return s.Hex("#62ba46")
+				}
+				return s.Hex("#007aff")
+			}),
+			interactionTransition,
+		).Label("control")
 	}, 160, 80)
 	before := tt.Image().RGBAAt(10, 10)
-	selected = true
+	selected.Set(true)
 	tt.Frame()
 	bounds, ok := tt.Find("control")
 	if !ok || bounds.W != 100 {
@@ -71,7 +85,7 @@ func TestInteractionMotionOnlyAnimatesColors(t *testing.T) {
 	if middle == before || middle == after || after.R != 0x62 || after.G != 0xba || after.B != 0x46 {
 		t.Fatalf("交互颜色未平滑过渡：before=%v middle=%v after=%v", before, middle, after)
 	}
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("颜色过渡结束后仍在请求刷新")
 	}
 }
@@ -89,28 +103,29 @@ func TestAnimatedOverlaysRemainDismissible(t *testing.T) {
 				if overlay == "navigation" {
 					width = 600
 				}
-				tt := ui.NewTesterWith(a.view, width, 780, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: reduced}})
+				tt := ui.NewTesterWith(a.view, float32(width), 780, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: reduced}})
 				open := func() {
 					switch overlay {
 					case "navigation":
-						a.compactMenu = true
+						a.compactMenu.Set(true)
 					case "connection":
-						a.page = "connections"
-						a.detailID = "connection-1"
+						a.page.Set("connections")
+						a.detailID.Set("connection-1")
 					case "dialog":
-						a.errorOpen = true
 						a.errorText = "Test error"
+						a.touchDialog()
+						a.errorOpen.Set(true)
 					}
 					tt.Frame()
 				}
 				closed := func() bool {
 					switch overlay {
 					case "navigation":
-						return !a.compactMenu
+						return !a.compactMenu.Peek()
 					case "connection":
-						return a.detailID == ""
+						return a.detailID.Peek() == ""
 					default:
-						return !a.errorOpen
+						return !a.errorOpen.Peek()
 					}
 				}
 				// 入场尚未结束就关闭，再立即打开，确保旧动画不影响新一轮交互。
@@ -126,12 +141,72 @@ func TestAnimatedOverlaysRemainDismissible(t *testing.T) {
 				if _, ok := tt.AccessByRole(ui.RoleDialog, ""); ok {
 					t.Fatal("浮层关闭后仍在无障碍树中")
 				}
-				a.page = "settings"
+				a.page.Set("settings")
 				tt.Frame()
-				if err := tt.Click("New Server"); err != nil || !a.serverDialog {
-					t.Fatalf("退出动画阻挡了设置页操作：err=%v dialog=%t", err, a.serverDialog)
+				if err := tt.Click("New Server"); err != nil || !a.serverDialog.Peek() {
+					t.Fatalf("退出动画阻挡了设置页操作：err=%v dialog=%t", err, a.serverDialog.Peek())
 				}
 			})
 		}
+	}
+}
+
+func TestGroupContentTransitionWaitsForExitAndSettles(t *testing.T) {
+	expanded := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Show(expanded.Get, func() {
+				ui.Box().Key("expanded").Style(s.Width(100), s.Height(60), s.Background(s.Hex("#007aff")), groupContentTransition).Label("expanded")
+			}, func() {
+				ui.Box().Key("collapsed").Style(s.Width(100), s.Height(20), s.Background(s.Hex("#62ba46")), groupContentTransition).Label("collapsed")
+			})
+		})
+	}, 200, 120)
+
+	expanded.Set(false)
+	tt.Frame()
+	if !tt.FrameRequested() {
+		t.Fatal("策略组切换未触发退场/入场动画")
+	}
+	// 退场 90ms + 入场 160ms = 250ms，300ms 后应完全静止。
+	tt.Advance(300 * time.Millisecond)
+	if _, ok := tt.Find("collapsed"); !ok {
+		t.Fatal("收起后的内容未显示")
+	}
+	if tt.FrameRequested() {
+		t.Fatal("策略组切换动画结束后仍在请求刷新")
+	}
+}
+
+func TestDialogAndDrawerExitAnimationsSettle(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		attr s.Attr
+	}{
+		{"dialog", dialogPanelTransition},
+		{"drawer", drawerTransition(24)},
+		{"nav-drawer", navigationDrawerTransition()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			open := ui.NewSignal(true)
+			tt := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					ui.Show(open.Get, func() {
+						ui.Box().Key(tc.name).Style(s.Width(120), s.Height(80), s.Background(s.Hex("#007aff")), tc.attr).Label(tc.name)
+					})
+				})
+			}, 240, 180)
+			tt.Advance(350 * time.Millisecond)
+
+			open.Set(false)
+			tt.Frame()
+			if !tt.FrameRequested() {
+				t.Fatalf("%s 关闭时未触发退场动画", tc.name)
+			}
+			tt.Advance(200 * time.Millisecond)
+			if tt.FrameRequested() {
+				t.Fatalf("%s 退场动画结束后仍在请求刷新", tc.name)
+			}
+		})
 	}
 }

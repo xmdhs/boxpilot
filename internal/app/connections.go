@@ -3,203 +3,282 @@ package app
 import (
 	"context"
 	"fmt"
-	"github.com/xmdhs/boxpilot/locales"
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xmdhs/boxpilot/internal/api"
 	"github.com/xmdhs/boxpilot/internal/model"
+	"github.com/xmdhs/boxpilot/internal/storage"
+	"github.com/xmdhs/boxpilot/locales"
 )
 
-func (a *App) connections(c *ui.Context) {
-	a.pageTitle(c, locales.In(a.language()).Connections(), func() {
-		transitionedButton(c, locales.In(a.language()).CloseAllConnections()).Disabled(a.client == nil).OnClick(func() {
+func (a *App) connections() {
+	a.pageTitle(locales.In(a.language()).Connections(), func() {
+		transitionedButton(locales.In(a.language()).CloseAllConnections()).Disabled(func() bool {
+			return !a.connected.Get()
+		}).OnClick(func() {
 			a.confirm(locales.In(a.language()).CloseAllConnections(), "", func() {
 				a.rpc("close-all", func(ctx context.Context, client *api.Client) error { return client.CloseAllConnections(ctx) })
 			})
 		})
 	})
-	filter := a.settings.ConnectionFilter
-	if filter == "" {
-		filter = "active"
-	}
-	narrow := narrowPage(c)
-	if narrow {
-		ui.SearchField(c.Key("connection-query"), &a.connectionQuery).FillWidth().MinWidth(0).Label(locales.In(a.language()).Search())
-	}
-	ui.Row(c).FillWidth().Gap(12).Children(func() {
-		if !narrow {
-			ui.SearchField(c.Key("connection-query"), &a.connectionQuery).Grow(1).MinWidth(0).Label(locales.In(a.language()).Search())
+
+	narrow := ui.NewMemo(narrowPage)
+	ui.Show(narrow.Get, func() {
+		ui.SearchField(a.connectionQuery).Key("connection-query").Style(s.Width(s.Fill), s.MinWidth(0)).Label(locales.In(a.language()).Search())
+	})
+
+	filterField := a.settings.Field(func(st *storage.Settings) *string { return &st.ConnectionFilter })
+	sortField := a.settings.Field(func(st *storage.Settings) *string { return &st.ConnectionSort })
+
+	filterValues := []string{"active", "closed", "all"}
+	filterOptions := []string{locales.In(a.language()).Active(), locales.In(a.language()).Closed(), locales.In(a.language()).All()}
+	filterOption := ui.NewSignal(filterOptions[0])
+	ui.Watch(func() string {
+		filter := filterField.Get()
+		if filter == "" {
+			filter = "active"
 		}
-		filterValues := []string{"active", "closed", "all"}
-		filterOptions := []string{locales.In(a.language()).Active(), locales.In(a.language()).Closed(), locales.In(a.language()).All()}
-		filterOption := filterOptions[0]
 		for i, value := range filterValues {
 			if filter == value {
-				filterOption = filterOptions[i]
+				return filterOptions[i]
 			}
 		}
-		if ui.Select(c.Key("connection-filter"), &filterOption, filterOptions).Width(100).Shrink(0).Label(locales.In(a.language()).State()).Changed() {
-			for i, option := range filterOptions {
-				if filterOption == option {
-					filter = filterValues[i]
-					a.settings.ConnectionFilter = filter
-					a.saveSettings()
-					break
-				}
-			}
-		}
-		sortValues := []string{"date", "traffic", "trafficTotal"}
-		sortOptions := []string{locales.In(a.language()).ByDate(), locales.In(a.language()).ByTraffic(), locales.In(a.language()).ByTrafficTotal()}
-		sort := a.settings.ConnectionSort
+		return filterOptions[0]
+	}, func(v, _ string) {
+		filterOption.Set(v)
+	})
+
+	sortValues := []string{"date", "traffic", "trafficTotal"}
+	sortOptions := []string{locales.In(a.language()).ByDate(), locales.In(a.language()).ByTraffic(), locales.In(a.language()).ByTrafficTotal()}
+	sortOption := ui.NewSignal(sortOptions[0])
+	ui.Watch(func() string {
+		sort := sortField.Get()
 		if sort == "" {
 			sort = "date"
 		}
-		sortOption := sortOptions[0]
 		for i, value := range sortValues {
 			if sort == value {
-				sortOption = sortOptions[i]
+				return sortOptions[i]
 			}
 		}
-		if ui.Select(c.Key("connection-sort"), &sortOption, sortOptions).Width(125).Shrink(0).Label(locales.In(a.language()).SortBy()).Changed() {
-			for i, option := range sortOptions {
-				if sortOption == option {
-					sort = sortValues[i]
-					a.settings.ConnectionSort = sort
+		return sortOptions[0]
+	}, func(v, _ string) {
+		sortOption.Set(v)
+	})
+
+	ui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		ui.Show(func() bool { return !narrow.Get() }, func() {
+			ui.SearchField(a.connectionQuery).Key("connection-query").Style(s.Grow(1), s.MinWidth(0)).Label(locales.In(a.language()).Search())
+		})
+		ui.Select(filterOption, filterOptions).Key("connection-filter").Style(s.Width(100), s.NoShrink(true)).Label(locales.In(a.language()).State()).OnChange(func() {
+			selected := filterOption.Peek()
+			for i, option := range filterOptions {
+				if selected == option {
+					val := filterValues[i]
+					a.settings.Update(func(st *storage.Settings) { st.ConnectionFilter = val })
 					a.saveSettings()
 					break
 				}
 			}
-		}
+		})
+		ui.Select(sortOption, sortOptions).Key("connection-sort").Style(s.Width(125), s.NoShrink(true)).Label(locales.In(a.language()).SortBy()).OnChange(func() {
+			selected := sortOption.Peek()
+			for i, option := range sortOptions {
+				if selected == option {
+					val := sortValues[i]
+					a.settings.Update(func(st *storage.Settings) { st.ConnectionSort = val })
+					a.saveSettings()
+					break
+				}
+			}
+		})
 	})
-	a.unsupported(c, "connections")
-	rows := model.FilterConnections(a.snapshot.Connections, a.connectionQuery, a.settings.ConnectionFilter, a.settings.ConnectionSort)
-	a.connectionList.Key = func(i int) any { return rows[i].Connection.GetId() }
-	ui.List(c.Key("connections-list"), &a.connectionList, len(rows), func(i int) {
-		row := rows[i]
+
+	a.unsupported("connections")
+
+	connsField := a.snapshot.Field(func(sn *api.Snapshot) *[]model.ConnectionRow { return &sn.Connections })
+	rows := ui.NewMemoFunc(func() []model.ConnectionRow {
+		return model.FilterConnections(connsField.Get(), a.connectionQuery.Get(), filterField.Get(), sortField.Get())
+	}, nil)
+
+	ui.List(rows, func(row model.ConnectionRow) string {
+		return row.Connection.GetId()
+	}, func(row model.ConnectionRow, _ ui.ListRow) {
 		conn := row.Connection
-		b := ui.ButtonBase(c.Key(conn.GetId())).FillWidth().Padding(15).Radius(12).Background(a.palette.card).Border(1, a.palette.border).Label(conn.GetId()).Transition(interactionTransition)
-		if b.Hovered() {
-			b.Background(a.palette.hover)
-		}
+		b := ui.ButtonBase().Key(conn.GetId()).Label(conn.GetId()).Style(
+			s.Width(s.Fill),
+			s.Padding(15),
+			s.Radius(12),
+			s.Background(colorCard),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.Border),
+			interactionTransition,
+		)
 		b.Children(func() {
-			ui.Column(c).Gap(9).FillWidth().Children(func() {
-				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					a.pill(c, strings.ToUpper(conn.GetNetwork()), a.palette.muted)
+			ui.Column().Style(s.Gap(9), s.Width(s.Fill)).Children(func() {
+				ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+					a.pill(strings.ToUpper(conn.GetNetwork()), s.Palette.TextMuted)
 					dest := conn.GetDomain()
 					if dest == "" {
 						dest = conn.GetDestination()
 					}
-					ui.Text(c, dest).Grow(1).SingleLine().Font("monospace").FontSize(12)
+					ui.Text(dest).Style(s.Grow(1), s.SingleLine(true), s.Font("monospace"), s.FontSize(12))
 					if row.ClosedAt == 0 {
-						a.pill(c, locales.In(a.language()).Active(), a.palette.good)
+						a.pill(locales.In(a.language()).Active(), s.Palette.Success)
 					} else {
-						a.pill(c, locales.In(a.language()).Closed(), a.palette.danger)
+						a.pill(locales.In(a.language()).Closed(), s.Palette.Danger)
 					}
 				})
-				ui.Row(c).Gap(20).Children(func() {
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Grow(1).Children(func() {
-						ui.Icon(c, icons["upload"]).Size(12, 12).TextColor(a.palette.muted)
-						ui.Text(c, model.FormatBytes(row.UplinkRate)+"/s").Font("monospace").FontSize(11)
-						ui.Icon(c, icons["download"]).Size(12, 12).TextColor(a.palette.muted)
-						ui.Text(c, model.FormatBytes(row.DownlinkRate)+"/s").Font("monospace").FontSize(11)
+				ui.Row().Style(s.Gap(20)).Children(func() {
+					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Grow(1)).Children(func() {
+						ui.Icon(icons["upload"]).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+						ui.Text(model.FormatBytes(row.UplinkRate)+"/s").Style(s.Font("monospace"), s.FontSize(11))
+						ui.Icon(icons["download"]).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+						ui.Text(model.FormatBytes(row.DownlinkRate)+"/s").Style(s.Font("monospace"), s.FontSize(11))
 					})
-					a.label(c, conn.GetInboundType()+" / "+conn.GetInbound()).SingleLine()
+					a.label(conn.GetInboundType() + " / " + conn.GetInbound()).Style(s.SingleLine(true))
 				})
-				ui.Row(c).Gap(16).Children(func() {
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Grow(1).Children(func() {
-						ui.Icon(c, icons["upload"]).Size(12, 12).TextColor(a.palette.muted)
-						a.label(c, model.FormatBytes(row.UplinkTotal)).Font("monospace")
-						ui.Icon(c, icons["download"]).Size(12, 12).TextColor(a.palette.muted)
-						a.label(c, model.FormatBytes(row.DownlinkTotal)).Font("monospace")
+				ui.Row().Style(s.Gap(16)).Children(func() {
+					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Grow(1)).Children(func() {
+						ui.Icon(icons["upload"]).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+						a.label(model.FormatBytes(row.UplinkTotal)).Style(s.Font("monospace"))
+						ui.Icon(icons["download"]).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+						a.label(model.FormatBytes(row.DownlinkTotal)).Style(s.Font("monospace"))
 					})
-					a.label(c, conn.GetOutbound()).SingleLine()
+					a.label(conn.GetOutbound()).Style(s.SingleLine(true))
 				})
 			})
 		})
-		b.OnClick(func() { a.detailID = conn.GetId() })
-	}).Grow(1).Gap(8)
-	if len(rows) == 0 {
-		empty := locales.In(a.language()).NoConnections()
-		switch filter {
-		case "active":
-			empty = locales.In(a.language()).NoActiveConnections()
-		case "closed":
-			empty = locales.In(a.language()).NoClosedConnections()
+		b.OnClick(func() { a.detailID.Set(conn.GetId()) })
+	}).KeepOffset(true).Style(s.Grow(1), s.Gap(8)).Key("connections-list")
+
+	ui.Show(func() bool { return len(rows.Get()) == 0 }, func() {
+		a.labelDyn(func() string {
+			if strings.TrimSpace(a.connectionQuery.Get()) != "" {
+				return locales.In(a.language()).NoMatchingConnections()
+			}
+			filter := filterField.Get()
+			if filter == "" {
+				filter = "active"
+			}
+			switch filter {
+			case "active":
+				return locales.In(a.language()).NoActiveConnections()
+			case "closed":
+				return locales.In(a.language()).NoClosedConnections()
+			default:
+				return locales.In(a.language()).NoConnections()
+			}
+		})
+	})
+
+	ui.Show(func() bool {
+		id := a.detailID.Get()
+		if id == "" {
+			return false
 		}
-		if strings.TrimSpace(a.connectionQuery) != "" {
-			empty = locales.In(a.language()).NoMatchingConnections()
-		}
-		a.label(c, empty)
-	}
-	if a.detailID != "" {
-		for _, row := range a.snapshot.Connections {
-			if row.Connection.GetId() == a.detailID {
-				a.connectionDetail(c, row)
-				break
+		for _, row := range connsField.Get() {
+			if row.Connection.GetId() == id {
+				return true
 			}
 		}
-	}
+		return false
+	}, func() {
+		a.connectionDetail(connsField)
+	})
 }
-func (a *App) connectionDetail(c *ui.Context, row model.ConnectionRow) {
-	width, _ := c.Size()
-	panelWidth := float32(420)
-	if width <= compactBreakpoint {
-		panelWidth = width
-	}
-	ui.Overlay(c, func() {
-		back := ui.Row(c).Absolute().Top(0).Bottom(0).Left(0).Right(0).Justify(ui.End).Background(ui.RGBA(0, 0, 0, .32)).Modal().Transition(overlayTransition)
+
+func (a *App) connectionDetail(connsField *ui.Store[[]model.ConnectionRow]) {
+	size := ui.Current().Size()
+	ui.Overlay(func() {
+		back := ui.Row().Style(
+			s.Position(s.Absolute),
+			s.Top(0), s.Bottom(0), s.Left(0), s.Right(0),
+			s.Justify(s.End),
+			s.Background(s.RGBA(0, 0, 0, .32)),
+			overlayTransition,
+		).Modal()
+		back.OverlayShortcut(0, ui.KeyEscape, func() { a.detailID.Set("") })
 		back.Children(func() {
-			panel := ui.Column(c).Width(panelWidth).FillHeight().Padding(24).Gap(16).Background(a.palette.bg).Role(ui.RoleDialog).Label(locales.In(a.language()).Connection()).Transition(drawerTransition(24))
+			panel := ui.Column().Style(
+				s.Width(func() s.Length {
+					width := size.Get().Width
+					if width <= compactBreakpoint {
+						return s.Px(width)
+					}
+					return s.Px(420)
+				}),
+				s.Height(s.Fill),
+				s.Padding(24),
+				s.Gap(16),
+				s.Background(s.Palette.Background),
+				drawerTransition(24),
+			).Role(ui.RoleDialog).Label(locales.In(a.language()).Connection())
+			panel.OnPressOutside(func() { a.detailID.Set("") })
 			panel.Children(func() {
-				conn := row.Connection
-				ui.Row(c).FillWidth().Children(func() {
-					ui.Text(c, locales.In(a.language()).Connection()).FontSize(22).Bold().Grow(1)
-					a.iconButton(c, "close-detail", locales.In(a.language()).Close(), "×", func() { a.detailID = "" })
+				ui.Row().Style(s.Width(s.Fill)).Children(func() {
+					ui.Text(locales.In(a.language()).Connection()).Style(s.FontSize(22), s.FontWeight(s.Bold), s.Grow(1))
+					a.iconButton("close-detail", locales.In(a.language()).Close(), "×", func() { a.detailID.Set("") })
 				})
-				ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-					ui.Column(c).FillWidth().Gap(12).Children(func() {
-						a.label(c, conn.GetId()).Selectable()
-						a.card(c, locales.In(a.language()).Traffic(), func() {
-							a.line(c, locales.In(a.language()).CreatedAt(), time.UnixMilli(conn.GetCreatedAt()).Format("2006-01-02 15:04:05"))
-							a.line(c, locales.In(a.language()).Uplink(), model.FormatBytes(row.UplinkTotal))
-							a.line(c, locales.In(a.language()).Downlink(), model.FormatBytes(row.DownlinkTotal))
-							if row.ClosedAt > 0 {
-								a.line(c, locales.In(a.language()).Closed(), time.UnixMilli(row.ClosedAt).Format("2006-01-02 15:04:05"))
+				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+					ui.Dynamic(func() {
+						id := a.detailID.Get()
+						var row model.ConnectionRow
+						found := false
+						for _, r := range connsField.Get() {
+							if r.Connection.GetId() == id {
+								row = r
+								found = true
+								break
+							}
+						}
+						if !found {
+							return
+						}
+						conn := row.Connection
+						ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+							a.label(conn.GetId()).Selectable()
+							a.card(locales.In(a.language()).Traffic(), func() {
+								a.line(locales.In(a.language()).CreatedAt(), time.UnixMilli(conn.GetCreatedAt()).Format("2006-01-02 15:04:05"))
+								a.line(locales.In(a.language()).Uplink(), model.FormatBytes(row.UplinkTotal))
+								a.line(locales.In(a.language()).Downlink(), model.FormatBytes(row.DownlinkTotal))
+								if row.ClosedAt > 0 {
+									a.line(locales.In(a.language()).Closed(), time.UnixMilli(row.ClosedAt).Format("2006-01-02 15:04:05"))
+								}
+							})
+							a.card(locales.In(a.language()).Metadata(), func() {
+								a.line(locales.In(a.language()).Inbound(), conn.GetInbound())
+								a.line(locales.In(a.language()).InboundType(), conn.GetInboundType())
+								a.line(locales.In(a.language()).Network(), conn.GetNetwork())
+								a.line(locales.In(a.language()).Source(), conn.GetSource())
+								a.line(locales.In(a.language()).Destination(), conn.GetDestination())
+								a.line(locales.In(a.language()).Domain(), conn.GetDomain())
+								a.line(locales.In(a.language()).Protocol(), conn.GetProtocol())
+								a.line(locales.In(a.language()).MatchRule(), conn.GetRule())
+								a.line(locales.In(a.language()).Outbound(), conn.GetOutbound())
+								a.line(locales.In(a.language()).Chain(), strings.Join(conn.GetChainList(), " → "))
+							})
+							if process := conn.GetProcessInfo(); process != nil {
+								a.card(locales.In(a.language()).Process(), func() {
+									a.line("PID", fmt.Sprint(process.GetProcessId()))
+									a.line(locales.In(a.language()).User(), process.GetUserName())
+								})
+							}
+							if row.ClosedAt == 0 {
+								transitionedButton(locales.In(a.language()).CloseConnection()).Style(s.TextColor(s.Palette.Danger)).OnClick(func() {
+									connID := conn.GetId()
+									a.rpc("close-"+connID, func(ctx context.Context, client *api.Client) error { return client.CloseConnection(ctx, connID) })
+									a.detailID.Set("")
+								})
 							}
 						})
-						a.card(c, locales.In(a.language()).Metadata(), func() {
-							a.line(c, locales.In(a.language()).Inbound(), conn.GetInbound())
-							a.line(c, locales.In(a.language()).InboundType(), conn.GetInboundType())
-							a.line(c, locales.In(a.language()).Network(), conn.GetNetwork())
-							a.line(c, locales.In(a.language()).Source(), conn.GetSource())
-							a.line(c, locales.In(a.language()).Destination(), conn.GetDestination())
-							a.line(c, locales.In(a.language()).Domain(), conn.GetDomain())
-							a.line(c, locales.In(a.language()).Protocol(), conn.GetProtocol())
-							a.line(c, locales.In(a.language()).MatchRule(), conn.GetRule())
-							a.line(c, locales.In(a.language()).Outbound(), conn.GetOutbound())
-							a.line(c, locales.In(a.language()).Chain(), strings.Join(conn.GetChainList(), " → "))
-						})
-						if process := conn.GetProcessInfo(); process != nil {
-							a.card(c, locales.In(a.language()).Process(), func() {
-								a.line(c, "PID", fmt.Sprint(process.GetProcessId()))
-								a.line(c, locales.In(a.language()).User(), process.GetUserName())
-							})
-						}
-						if row.ClosedAt == 0 {
-							transitionedButton(c, locales.In(a.language()).CloseConnection()).TextColor(a.palette.danger).OnClick(func() {
-								id := conn.GetId()
-								a.rpc("close-"+id, func(ctx context.Context, client *api.Client) error { return client.CloseConnection(ctx, id) })
-								a.detailID = ""
-							})
-						}
 					})
 				})
 			})
-			if panel.PressedOutside() || back.OverlayShortcut(0, ui.KeyEscape) {
-				a.detailID = ""
-			}
 		})
 	})
 }

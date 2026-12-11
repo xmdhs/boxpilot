@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/xmdhs/boxpilot/locales"
 	"net/url"
 	"strconv"
 	"strings"
@@ -12,6 +11,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/xmdhs/boxpilot/internal/core"
+	"github.com/xmdhs/boxpilot/internal/storage"
+	"github.com/xmdhs/boxpilot/locales"
 )
 
 const defaultRemoteUpdateMinutes = 60
@@ -72,19 +73,20 @@ func parseRemoteProfileImportLink(raw string) (name, remoteURL string, err error
 func (a *App) newRemoteProfile(name, remoteURL string) {
 	a.profileID = ""
 	a.profileType = "remote"
-	a.profileName = strings.TrimSpace(name)
-	a.profileRemoteURL = remoteURL
-	a.profileAutoUpdate = true
-	a.profileAutoUpdateInterval = strconv.Itoa(defaultRemoteUpdateMinutes)
+	a.profileName.Set(strings.TrimSpace(name))
+	a.profileRemoteURL.Set(remoteURL)
+	a.profileAutoUpdate.Set(true)
+	a.profileAutoUpdateInterval.Set(strconv.Itoa(defaultRemoteUpdateMinutes))
 	a.profileLastUpdated = time.Time{}
-	a.profileContent = ""
+	a.profileContent.Set("")
 	a.profileDirty = false
-	a.profileEditor = true
+	a.touchCore()
+	a.profileEditor.Set(true)
 }
 
 func (a *App) saveRemoteProfile() {
-	name := tidy(a.profileName)
-	remoteURL := tidy(a.profileRemoteURL)
+	name := tidy(a.profileName.Peek())
+	remoteURL := tidy(a.profileRemoteURL.Peek())
 	parsedURL, err := core.ValidateRemoteURL(remoteURL)
 	if err != nil {
 		a.fail(err)
@@ -93,7 +95,7 @@ func (a *App) saveRemoteProfile() {
 	if name == "" {
 		name = parsedURL.Host
 	}
-	interval, err := strconv.Atoi(strings.TrimSpace(a.profileAutoUpdateInterval))
+	interval, err := strconv.Atoi(strings.TrimSpace(a.profileAutoUpdateInterval.Peek()))
 	if err != nil || interval <= 0 {
 		interval = defaultRemoteUpdateMinutes
 	}
@@ -103,7 +105,7 @@ func (a *App) saveRemoteProfile() {
 	}
 	metadata := core.Profile{
 		ID: a.profileID, Name: name, Type: "remote", RemoteURL: parsedURL.String(),
-		AutoUpdate: a.profileAutoUpdate, AutoUpdateInterval: interval,
+		AutoUpdate: a.profileAutoUpdate.Peek(), AutoUpdateInterval: interval,
 	}
 	var existing *core.Profile
 	if metadata.ID != "" {
@@ -120,7 +122,7 @@ func (a *App) saveRemoteProfile() {
 		}
 	}
 	var saved core.Profile
-	binary := a.settings.CorePath
+	binary := a.settings.Peek().CorePath
 	a.do("save-profile", func(ctx context.Context) error {
 		candidate := metadata
 		var content string
@@ -155,9 +157,9 @@ func (a *App) saveRemoteProfile() {
 		saved, saveErr = core.SaveProfileWithMetadata(a.root, candidate, name, content)
 		return saveErr
 	}, func() {
-		a.profileEditor = false
+		a.profileEditor.Set(false)
 		a.profileDirty = false
-		a.settings.ProfileID = saved.ID
+		a.settings.Update(func(st *storage.Settings) { st.ProfileID = saved.ID })
 		a.saveSettings()
 		a.refreshLocal()
 	})
@@ -168,7 +170,7 @@ func (a *App) updateRemoteProfile(profile core.Profile) {
 		return
 	}
 	key := "remote-update-" + profile.ID
-	binary := a.settings.CorePath
+	binary := a.settings.Peek().CorePath
 	var update *core.RemoteProfileUpdate
 	a.do(key, func(ctx context.Context) error {
 		content, err := core.FetchRemoteConfig(ctx, profile.RemoteURL)

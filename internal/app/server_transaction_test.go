@@ -11,8 +11,11 @@ import (
 func TestCredentialMigrationStaysBusyUntilCommit(t *testing.T) {
 	a := fixture(t)
 	a.client = nil
-	a.settings.Servers = []storage.Server{{ID: "server", Name: "server", URL: "http://127.0.0.1:9", Remember: storage.RememberSession}}
-	if err := storage.Save(a.root, a.settings); err != nil {
+	a.connected.Set(false)
+	a.settings.Update(func(s *storage.Settings) {
+		s.Servers = []storage.Server{{ID: "server", Name: "server", URL: "http://127.0.0.1:9", Remember: storage.RememberSession}}
+	})
+	if err := storage.Save(a.root, a.settings.Peek()); err != nil {
 		t.Fatal(err)
 	}
 	if err := storage.SaveSecret(a.root, "server", "old", storage.RememberSession); err != nil {
@@ -24,14 +27,18 @@ func TestCredentialMigrationStaysBusyUntilCommit(t *testing.T) {
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
-	a.queueSaveCommitted(a.settings, func() error { close(entered); <-release; return nil })
+	a.queueSaveCommitted(a.settings.Peek(), func() error { close(entered); <-release; return nil })
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("save queue did not reach barrier")
 	}
-	a.serverID, a.serverName, a.serverURL = "server", "server", "http://127.0.0.1:9"
-	a.serverRemember, a.serverFileConsent, a.serverSecret = storage.RememberFile, true, "first"
+	a.serverID.Set("server")
+	a.serverName.Set("server")
+	a.serverURL.Set("http://127.0.0.1:9")
+	a.serverRemember.Set(storage.RememberFile)
+	a.serverFileConsent.Set(true)
+	a.serverSecret.Set("first")
 	a.saveServer()
 	var callback func()
 	select {
@@ -46,7 +53,8 @@ func TestCredentialMigrationStaysBusyUntilCommit(t *testing.T) {
 		t.Fatal("migration unlocked before settings committed")
 	}
 	// 若允许第二次迁移，第一次清理旧存储可能误删第二次刚写入的密钥。
-	a.serverRemember, a.serverSecret = storage.RememberSession, "second"
+	a.serverRemember.Set(storage.RememberSession)
+	a.serverSecret.Set("second")
 	a.saveServer()
 	a.workers.Wait()
 	if value, err := storage.LoadSecret(a.root, "server", storage.RememberFile); err != nil || value != "first" {

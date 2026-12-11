@@ -2,50 +2,62 @@ package app
 
 import (
 	"context"
-	"github.com/xmdhs/boxpilot/locales"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xmdhs/boxpilot/internal/api"
 	"github.com/xmdhs/boxpilot/internal/model"
+	"github.com/xmdhs/boxpilot/locales"
 )
 
-func (a *App) visibleLogs() []model.LogEntry {
-	entries := a.snapshot.Logs
-	if a.logsPaused {
+func (a *App) filterLogs(entries []model.LogEntry, paused bool, query, level string) []model.LogEntry {
+	if paused {
 		entries = a.frozenLogs
 	}
 	result := make([]model.LogEntry, 0, len(entries))
-	query := strings.ToLower(a.logsQuery)
+	q := strings.ToLower(query)
 	for _, e := range entries {
-		if a.logLevel != "all" && e.Level.String() != a.logLevel {
+		if level != "all" && e.Level.String() != level {
 			continue
 		}
-		if query != "" && !strings.Contains(strings.ToLower(plainLog(e.Message)), query) {
+		if q != "" && !strings.Contains(strings.ToLower(plainLog(e.Message)), q) {
 			continue
 		}
 		result = append(result, e)
 	}
 	return result
 }
-func (a *App) logs(c *ui.Context) {
-	a.pageTitle(c, locales.In(a.language()).Logs(), func() {
-		pause := locales.In(a.language()).PauseUpdates()
-		if a.logsPaused {
-			pause = locales.In(a.language()).ResumeUpdates()
-		}
-		transitionedButton(c, pause).OnClick(func() {
-			a.logsPaused = !a.logsPaused
-			if a.logsPaused {
-				a.frozenLogs = append([]model.LogEntry(nil), a.snapshot.Logs...)
+
+func (a *App) visibleLogs() []model.LogEntry {
+	return a.filterLogs(a.snapshot.Peek().Logs, a.logsPaused.Peek(), a.logsQuery.Peek(), a.logLevel.Peek())
+}
+
+func (a *App) logs() {
+	c := ui.Current()
+	var logList *ui.ListElement[model.LogEntry, uint64]
+
+	a.pageTitle(locales.In(a.language()).Logs(), func() {
+		transitionedButton(func() string {
+			if a.logsPaused.Get() {
+				return locales.In(a.language()).ResumeUpdates()
+			}
+			return locales.In(a.language()).PauseUpdates()
+		}).OnClick(func() {
+			next := !a.logsPaused.Peek()
+			if next {
+				a.frozenLogs = append([]model.LogEntry(nil), a.snapshot.Peek().Logs...)
 			} else {
 				a.frozenLogs = nil
-				a.logList.ScrollToEnd()
+			}
+			a.logsPaused.Set(next)
+			if !next && logList != nil {
+				logList.ScrollToEnd()
 			}
 		})
-		if transitionedButton(c, locales.In(a.language()).CopyLogs()).Clicked() {
+		transitionedButton(locales.In(a.language()).CopyLogs()).OnClick(func() {
 			var b strings.Builder
 			for _, e := range a.visibleLogs() {
 				b.WriteString(a.redactSensitive(plainLog(e.Message)))
@@ -57,60 +69,87 @@ func (a *App) logs(c *ui.Context) {
 					return
 				}
 			})
-		}
-		transitionedButton(c, locales.In(a.language()).ClearLogs()).Disabled(a.client == nil).OnClick(func() {
+		})
+		transitionedButton(locales.In(a.language()).ClearLogs()).Disabled(func() bool {
+			return !a.connected.Get()
+		}).OnClick(func() {
 			a.confirm(locales.In(a.language()).ClearLogs(), "", func() {
 				a.rpc("clear-logs", func(ctx context.Context, client *api.Client) error { return client.ClearLogs(ctx) })
 			})
 		})
 	})
-	if a.logsPaused {
-		a.label(c, locales.In(a.language()).UpdatesArePausedThisIsAFrozenSnapshotResumeToSeeTheLatestLogs())
-	}
-	ui.Row(c).FillWidth().Gap(12).Children(func() {
-		ui.SearchField(c.Key("log-query"), &a.logsQuery).Grow(1).MinWidth(0).Label(locales.In(a.language()).Search())
-		all := locales.In(a.language()).All()
-		level := a.logLevel
-		if level == "all" {
-			level = all
-		}
-		if ui.Select(c.Key("log-level"), &level, []string{all, "PANIC", "FATAL", "ERROR", "WARN", "INFO", "DEBUG", "TRACE"}).Width(110).Shrink(0).Label(locales.In(a.language()).LogLevel()).Changed() {
-			a.logLevel = level
-			if level == all {
-				a.logLevel = "all"
-			}
-		}
+
+	ui.Show(a.logsPaused.Get, func() {
+		a.label(locales.In(a.language()).UpdatesArePausedThisIsAFrozenSnapshotResumeToSeeTheLatestLogs())
 	})
-	a.unsupported(c, "logs")
-	entries := a.visibleLogs()
-	a.logList.Key = func(i int) any { return entries[i].ID }
-	ui.List(c.Key("log-list"), &a.logList, len(entries), func(i int) {
-		entry := entries[i]
-		spans := a.logSpans(a.redactSensitive(entry.Message), a.logsQuery)
-		ui.Row(c).FillWidth().Gap(12).Padding(5, 12).AlignItems(ui.Start).Children(func() {
-			color := a.palette.muted
-			if entry.Level <= 2 {
-				color = a.palette.danger
-			} else if entry.Level == 3 {
-				color = a.palette.medium
+
+	all := locales.In(a.language()).All()
+	levelOption := ui.NewSignal(all)
+	ui.Watch(func() string {
+		lv := a.logLevel.Get()
+		if lv == "all" || lv == "" {
+			return all
+		}
+		return lv
+	}, func(v, _ string) {
+		levelOption.Set(v)
+	})
+
+	ui.Row().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+		ui.SearchField(a.logsQuery).Key("log-query").Style(style.Grow(1), style.MinWidth(0)).Label(locales.In(a.language()).Search())
+		ui.Select(levelOption, []string{all, "PANIC", "FATAL", "ERROR", "WARN", "INFO", "DEBUG", "TRACE"}).Key("log-level").Style(style.Width(110), style.NoShrink(true)).Label(locales.In(a.language()).LogLevel()).OnChange(func() {
+			selected := levelOption.Peek()
+			if selected == all {
+				a.logLevel.Set("all")
+			} else {
+				a.logLevel.Set(selected)
 			}
-			ui.Text(c, entry.Level.String()).Font("monospace").FontSize(10).Width(48).TextColor(color)
-			ui.RichText(c, spans...).Font("monospace").FontSize(12).Grow(1).Selectable()
 		})
-	}).Grow(1).Background(a.palette.card).Border(1, a.palette.border).Radius(12)
-	if len(entries) == 0 {
-		a.label(c, locales.In(a.language()).EmptyLogs())
-	}
+	})
+
+	a.unsupported("logs")
+
+	logsField := a.snapshot.Field(func(sn *api.Snapshot) *[]model.LogEntry { return &sn.Logs })
+	entries := ui.NewMemoFunc(func() []model.LogEntry {
+		paused := a.logsPaused.Get()
+		var src []model.LogEntry
+		if !paused {
+			src = logsField.Get()
+		}
+		return a.filterLogs(src, paused, a.logsQuery.Get(), a.logLevel.Get())
+	}, nil)
+
+	logList = ui.List(entries, func(e model.LogEntry) uint64 {
+		return e.ID
+	}, func(entry model.LogEntry, _ ui.ListRow) {
+		color := style.Palette.TextMuted
+		if entry.Level <= 2 {
+			color = style.Palette.Danger
+		} else if entry.Level == 3 {
+			color = style.Palette.Warning
+		}
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Padding(5, 12), style.Align(style.Start)).Children(func() {
+			ui.Text(entry.Level.String()).Style(style.Font("monospace"), style.FontSize(10), style.Width(48), style.TextColor(color))
+			ui.Spans(func() []ui.Span {
+				return a.logSpans(a.redactSensitive(entry.Message), a.logsQuery.Get())
+			}).Style(style.Font("monospace"), style.FontSize(12), style.Grow(1)).Selectable()
+		})
+	}).FollowEnd().Style(style.Grow(1), style.Background(colorCard), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(12))
+	logList.Key("log-list")
+
+	ui.Show(func() bool { return len(entries.Get()) == 0 }, func() {
+		a.label(locales.In(a.language()).EmptyLogs())
+	})
 }
 
 type ansiRun struct {
 	text  string
-	color ui.Color
+	color style.Color
 	bold  bool
 }
 
 // 只解释 SGR 样式；丢弃 OSC/其他终端控制，不把服务端文本变成可执行链接。
-func parseLog(text string, defaultColor ui.Color) []ansiRun {
+func parseLog(text string, defaultColor style.Color) []ansiRun {
 	color := defaultColor
 	bold := false
 	var runs []ansiRun
@@ -165,7 +204,7 @@ func parseLog(text string, defaultColor ui.Color) []ansiRun {
 							r, _ := strconv.Atoi(parts[j+2])
 							g, _ := strconv.Atoi(parts[j+3])
 							bl, _ := strconv.Atoi(parts[j+4])
-							color = ui.RGB(uint8(max(0, min(255, r))), uint8(max(0, min(255, g))), uint8(max(0, min(255, bl))))
+							color = style.RGB(uint8(max(0, min(255, r))), uint8(max(0, min(255, g))), uint8(max(0, min(255, bl))))
 							j += 4
 						case v == 38 && j+2 < len(parts) && parts[j+1] == "5":
 							n, _ := strconv.Atoi(parts[j+2])
@@ -203,17 +242,18 @@ func parseLog(text string, defaultColor ui.Color) []ansiRun {
 	flush()
 	return runs
 }
-func ansiColor(n int) ui.Color {
+
+func ansiColor(n int) style.Color {
 	base := []string{"#666666", "#c25e64", "#5b9b73", "#b39848", "#5c89c5", "#a17bb7", "#4f9da1", "#bbbbbb", "#888888", "#e07b80", "#84bc96", "#d0bb78", "#91b3e0", "#c0a1d2", "#82c0c4", "#eeeeee"}
 	if n < 0 {
 		n = 0
 	}
 	if n < 16 {
-		return ui.Hex(base[n])
+		return style.Hex(base[n])
 	}
 	if n >= 232 {
 		v := uint8(min(255, 8+(n-232)*10))
-		return ui.RGB(v, v, v)
+		return style.RGB(v, v, v)
 	}
 	n -= 16
 	v := func(c int) uint8 {
@@ -222,19 +262,21 @@ func ansiColor(n int) ui.Color {
 		}
 		return uint8(55 + 40*c)
 	}
-	return ui.RGB(v(n/36), v(n/6%6), v(n%6))
+	return style.RGB(v(n/36), v(n/6%6), v(n%6))
 }
+
 func plainLog(text string) string {
 	var b strings.Builder
-	for _, r := range parseLog(text, ui.Color{}) {
+	for _, r := range parseLog(text, style.Color{}) {
 		b.WriteString(r.text)
 	}
 	return b.String()
 }
+
 func (a *App) logSpans(text, query string) []ui.Span {
 	var spans []ui.Span
 	needle := []rune(query)
-	for _, run := range parseLog(text, a.palette.text) {
+	for _, run := range parseLog(text, style.Palette.Text) {
 		runes := []rune(run.text)
 		weight := 400
 		if run.bold {
@@ -244,12 +286,11 @@ func (a *App) logSpans(text, query string) []ui.Span {
 			if s == "" {
 				return
 			}
-			span := ui.Span{Text: s, Color: run.color, Weight: weight}
+			attrs := []style.Attr{style.TextColor(run.color), style.FontWeight(style.Weight(weight))}
 			if highlight {
-				span.Background = a.palette.accent.Alpha(.22)
-				span.Radius = 2
+				attrs = append(attrs, style.Background(style.Palette.Accent.Alpha(.22)), style.Radius(2))
 			}
-			spans = append(spans, span)
+			spans = append(spans, ui.Span{Text: s, Style: style.Of(attrs...)})
 		}
 		if len(needle) == 0 {
 			add(run.text, false)

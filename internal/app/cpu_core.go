@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/xmdhs/boxpilot/internal/storage"
 	"github.com/xmdhs/boxpilot/locales"
 
 	"github.com/xmdhs/boxpilot/internal/core"
@@ -16,9 +17,10 @@ func (a *App) detectCPUCoreGroups() {
 		return nil
 	}, func() {
 		a.cpuCoreGroups = groups
+		a.touchCore()
 		if !includesCPUCoreChoice(groups, a.cpuCoreChoice) {
 			a.cpuCoreChoice = "auto"
-			a.settings.CPUCoreChoice = "auto"
+			a.settings.Update(func(st *storage.Settings) { st.CPUCoreChoice = "auto" })
 			a.saveSettings()
 		}
 	})

@@ -9,7 +9,7 @@ import (
 	"github.com/xmdhs/boxpilot/internal/storage"
 )
 
-func serverFormAccess(t *testing.T, tt *ui.Tester, role ui.Role, name string) ui.AccessInfo {
+func serverFormAccess(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string) ui.AccessInfo {
 	t.Helper()
 	info, ok := tt.AccessByRole(role, name)
 	if !ok {
@@ -30,7 +30,7 @@ func serverFormScroll(t *testing.T, tt *ui.Tester, a *App, dy float32) ui.Rect {
 	if !ok || r.W <= 0 || r.H <= 0 {
 		t.Fatalf("missing form scroll viewport: %+v", r)
 	}
-	tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, dy)
+	tt.Scroll(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, dy)
 	return r
 }
 
@@ -51,15 +51,15 @@ func TestServerFormSmallWindowLayout(t *testing.T) {
 				for _, remote := range []bool{false, true} {
 					t.Run(fmt.Sprintf("%s/dark=%t/edit=%t/remote=%t", language, dark, editing, remote), func(t *testing.T) {
 						a := fixture(t)
-						a.settings.Language = language
+						a.settings.Update(func(s *storage.Settings) { s.Language = language })
 						a.palette = makePalette(dark, "blue")
 						a.editServer("")
 						if editing {
-							a.serverID = "existing-server"
+							a.serverID.Set("existing-server")
 						}
 						if remote {
-							a.serverURL = "http://remote.example:9090"
-							a.serverRemember = "file"
+							a.serverURL.Set("http://remote.example:9090")
+							a.serverRemember.Set("file")
 						}
 						// 单独构建弹窗，不依赖页面标题或其他页面的布局。
 						tt := ui.NewTester(a.serverForm, 480, 460)
@@ -122,8 +122,8 @@ func TestServerFormSmallWindowLayout(t *testing.T) {
 								}
 							}
 						}
-						if err := tt.Click(locales.In(a.language()).Cancel()); err != nil || a.serverDialog {
-							t.Fatalf("cancel inaccessible: err=%v open=%t", err, a.serverDialog)
+						if err := tt.Click(locales.In(a.language()).Cancel()); err != nil || a.serverDialog.Peek() {
+							t.Fatalf("cancel inaccessible: err=%v open=%t", err, a.serverDialog.Peek())
 						}
 					})
 				}
@@ -136,12 +136,12 @@ func TestServerFormSmallWindowConsentAndLabels(t *testing.T) {
 	for _, language := range []string{"en", "zh-Hans"} {
 		t.Run(language, func(t *testing.T) {
 			a := fixture(t)
-			a.settings.Language = language
+			a.settings.Update(func(s *storage.Settings) { s.Language = language })
 			a.editServer("")
-			a.serverURL = "http://remote.example:9090"
-			a.serverRemember = "file"
-			a.serverSecret = "unchanged-secret"
-			a.serverID = "layout-consent"
+			a.serverURL.Set("http://remote.example:9090")
+			a.serverRemember.Set("file")
+			a.serverSecret.Set("unchanged-secret")
+			a.serverID.Set("layout-consent")
 			tt := ui.NewTester(a.serverForm, 480, 460)
 			secret := serverFormAccess(t, tt, ui.RoleTextField, locales.In(a.language()).Secret())
 			if !secret.Password {
@@ -163,41 +163,41 @@ func TestServerFormSmallWindowConsentAndLabels(t *testing.T) {
 			if err := tt.Click(locales.In(a.language()).Save()); err != nil {
 				t.Fatal(err)
 			}
-			if !a.serverDialog || a.busy["save-server"] || a.serverHTTPConsent || a.serverFileConsent ||
+			if !a.serverDialog.Peek() || a.busy["save-server"] || a.serverHTTPConsent.Peek() || a.serverFileConsent.Peek() ||
 				a.errorText != locales.In(a.language()).ConfirmThePlaintextConnectionWarningFirst() {
 				t.Fatal("save did not enforce HTTP consent")
 			}
 			if err := tt.Click(locales.In(a.language()).IUnderstandAndAllowThisPlaintextConnection()); err != nil {
 				t.Fatal(err)
 			}
-			if !a.serverHTTPConsent || serverFormAccess(t, tt, ui.RoleButton, probeName).Disabled {
+			if !a.serverHTTPConsent.Peek() || serverFormAccess(t, tt, ui.RoleButton, probeName).Disabled {
 				t.Fatal("HTTP consent did not enable probe")
 			}
 			if err := tt.Click(locales.In(a.language()).Save()); err != nil {
 				t.Fatal(err)
 			}
-			if !a.serverDialog || a.busy["save-server"] || a.serverFileConsent ||
+			if !a.serverDialog.Peek() || a.busy["save-server"] || a.serverFileConsent.Peek() ||
 				a.errorText != locales.In(a.language()).PlaintextCredentialStorageRequiresConsent() {
 				t.Fatal("save did not enforce plaintext storage consent")
 			}
 			if err := tt.Click(locales.In(a.language()).IConsentToPlaintextStorageInAPrivateLocalFile()); err != nil {
 				t.Fatal(err)
 			}
-			if !a.serverFileConsent || a.serverSecret != "unchanged-secret" {
+			if !a.serverFileConsent.Peek() || a.serverSecret.Peek() != "unchanged-secret" {
 				t.Fatal("storage consent changed credentials or failed to toggle")
 			}
 			if err := tt.Click(locales.In(a.language()).Save()); err != nil {
 				t.Fatal(err)
 			}
 			a.workers.Wait()
-			if value, err := storage.LoadSecret(a.root, a.serverID, "file"); err != nil || value != "unchanged-secret" {
+			if value, err := storage.LoadSecret(a.root, a.serverID.Peek(), "file"); err != nil || value != "unchanged-secret" {
 				t.Fatalf("consented save did not reach credential worker: value=%q err=%v", value, err)
 			}
 			// fixture 丢弃主线程回调，事务完成前仍保持忙碌；取消行为不变。
 			if !serverFormAccess(t, tt, ui.RoleButton, locales.In(a.language()).Save()).Disabled {
 				t.Fatal("save did not lock while callback is pending")
 			}
-			if err := tt.Click(locales.In(a.language()).Cancel()); err != nil || a.serverDialog {
+			if err := tt.Click(locales.In(a.language()).Cancel()); err != nil || a.serverDialog.Peek() {
 				t.Fatalf("cancel failed: %v", err)
 			}
 		})
@@ -208,23 +208,25 @@ func TestServerListSmallWindowActions(t *testing.T) {
 	for _, language := range []string{"en", "zh-Hans"} {
 		t.Run(language, func(t *testing.T) {
 			a := fixture(t)
-			a.settings.Language = language
+			a.settings.Update(func(s *storage.Settings) { s.Language = language })
 			a.palette = makePalette(false, "blue")
-			a.settings.Servers = []storage.Server{{
-				ID: "layout-list", Name: "A long server name / 一个很长的服务器名称",
-				URL: "https://a-long-server-name.example:9090/a/long/api/prefix", Remember: "session",
-			}}
-			a.page = "settings"
+			a.settings.Update(func(s *storage.Settings) {
+				s.Servers = []storage.Server{{
+					ID: "layout-list", Name: "A long server name / 一个很长的服务器名称",
+					URL: "https://a-long-server-name.example:9090/a/long/api/prefix", Remember: "session",
+				}}
+			})
+			a.page.Set("settings")
 			tt := ui.NewTester(a.view, 480, 460)
-			tt.Scroll(240, 230, 0, 10000)
+			tt.Scroll(ui.Point{X: 240, Y: 230}, 0, 10000)
 			for _, label := range []string{locales.In(a.language()).Connect(), locales.In(a.language()).EditServer(), locales.In(a.language()).NewServer()} {
 				info := serverFormAccess(t, tt, ui.RoleButton, label)
 				if info.Offscreen || !serverFormContains(ui.Rect{W: 480, H: 460}, info.Bounds) {
 					t.Fatalf("server list action %q overflows small window: %+v", label, info)
 				}
 			}
-			if err := tt.Click(locales.In(a.language()).EditServer()); err != nil || !a.serverDialog || a.serverID != "layout-list" {
-				t.Fatalf("edit action unreachable: err=%v open=%t id=%q", err, a.serverDialog, a.serverID)
+			if err := tt.Click(locales.In(a.language()).EditServer()); err != nil || !a.serverDialog.Peek() || a.serverID.Peek() != "layout-list" {
+				t.Fatalf("edit action unreachable: err=%v open=%t id=%q", err, a.serverDialog.Peek(), a.serverID.Peek())
 			}
 		})
 	}
@@ -235,11 +237,11 @@ func TestServerFormSmallWindowDisabledStates(t *testing.T) {
 		for _, state := range []string{"loading", "saving", "storage-blocked", "probing"} {
 			t.Run(language+"/"+state, func(t *testing.T) {
 				a := fixture(t)
-				a.settings.Language = language
+				a.settings.Update(func(s *storage.Settings) { s.Language = language })
 				a.editServer("")
-				a.serverSecret = "keep-secret"
-				a.serverLoading = state == "loading"
-				a.storageBlocked = state == "storage-blocked"
+				a.serverSecret.Set("keep-secret")
+				a.serverLoading.Set(state == "loading")
+				a.storageBlocked.Set(state == "storage-blocked")
 				a.busy["save-server"] = state == "saving"
 				a.busy["probe"] = state == "probing"
 				tt := ui.NewTester(a.serverForm, 480, 460)
@@ -259,11 +261,11 @@ func TestServerFormSmallWindowDisabledStates(t *testing.T) {
 					if err := tt.Click(locales.In(a.language()).Secret()); err == nil {
 						tt.Type("replacement")
 					}
-					if a.serverSecret != "keep-secret" {
+					if a.serverSecret.Peek() != "keep-secret" {
 						t.Fatal("credential loading allowed secret editing")
 					}
 				}
-				if err := tt.Click(locales.In(a.language()).Cancel()); err != nil || a.serverDialog {
+				if err := tt.Click(locales.In(a.language()).Cancel()); err != nil || a.serverDialog.Peek() {
 					t.Fatalf("cancel behavior changed during %s: %v", state, err)
 				}
 			})

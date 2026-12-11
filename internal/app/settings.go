@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/xmdhs/boxpilot/locales"
 	"net"
 	"net/url"
 	"strings"
@@ -12,29 +11,48 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xmdhs/boxpilot/internal/api"
 	"github.com/xmdhs/boxpilot/internal/storage"
+	"github.com/xmdhs/boxpilot/locales"
 )
 
-func (a *App) settingsView(c *ui.Context) {
-	a.pageTitle(c, locales.In(a.language()).Settings(), nil)
-	ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-		ui.Column(c).FillWidth().Gap(18).Children(func() {
-			a.card(c, locales.In(a.language()).Appearance(), func() {
-				a.setting(c, locales.In(a.language()).Theme(), "", func() {
+func (a *App) settingsView() {
+	themeField := a.settings.Field(func(s *storage.Settings) *string { return &s.Theme })
+	accentField := a.settings.Field(func(s *storage.Settings) *string { return &s.Accent })
+	langField := a.settings.Field(func(s *storage.Settings) *string { return &s.Language })
+	trayEnabledField := a.settings.Field(func(s *storage.Settings) *bool { return &s.TrayEnabled })
+	minToTrayField := a.settings.Field(func(s *storage.Settings) *bool { return &s.MinimizeToTray })
+	closeToTrayField := a.settings.Field(func(s *storage.Settings) *bool { return &s.CloseToTray })
+	openAtLoginField := a.settings.Field(func(s *storage.Settings) *bool { return &s.OpenAtLogin })
+	serversField := a.settings.Field(func(s *storage.Settings) *[]storage.Server { return &s.Servers })
+
+	a.pageTitle(locales.In(a.language()).Settings(), nil)
+	ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(18)).Children(func() {
+			a.card(locales.In(a.language()).Appearance(), func() {
+				a.setting(locales.In(a.language()).Theme(), "", func() {
 					themeValues := []string{"auto", "light", "dark"}
 					themeOptions := []string{locales.In(a.language()).System(), locales.In(a.language()).Light(), locales.In(a.language()).Dark()}
-					themeOption := themeOptions[0]
-					for i, value := range themeValues {
-						if a.settings.Theme == value {
-							themeOption = themeOptions[i]
+					themeLabel := func(theme string) string {
+						for i, value := range themeValues {
+							if theme == value {
+								return themeOptions[i]
+							}
 						}
+						return themeOptions[0]
 					}
-					if transitionedSelect(c, &themeOption, themeOptions).Width(150).Label(locales.In(a.language()).Theme()).Changed() {
+					themeOption := ui.NewSignal(themeLabel(themeField.Peek()))
+					ui.Watch(func() string {
+						return themeLabel(themeField.Get())
+					}, func(v, _ string) { themeOption.Set(v) })
+					transitionedSelect(themeOption, themeOptions).Style(style.Width(150)).Label(locales.In(a.language()).Theme()).OnChange(func() {
+						selected := themeOption.Peek()
 						for i, option := range themeOptions {
-							if themeOption == option {
-								a.settings.Theme = themeValues[i]
+							if selected == option {
+								val := themeValues[i]
+								a.settings.Update(func(s *storage.Settings) { s.Theme = val })
 								if a.win != nil {
 									a.applyAppearance()
 								}
@@ -42,7 +60,7 @@ func (a *App) settingsView(c *ui.Context) {
 								break
 							}
 						}
-					}
+					})
 				})
 				accentValues := []string{"default", "blue", "purple", "pink", "red", "orange", "yellow", "green", "graphite", "custom"}
 				accentOptions := []string{
@@ -50,211 +68,279 @@ func (a *App) settingsView(c *ui.Context) {
 					locales.In(a.language()).Red(), locales.In(a.language()).Orange(), locales.In(a.language()).Yellow(), locales.In(a.language()).Green(),
 					locales.In(a.language()).Graphite(), locales.In(a.language()).CustomColor(),
 				}
-				accentValue := a.settings.Accent
-				if strings.HasPrefix(accentValue, "#") {
-					accentValue = "custom"
-				}
-				if !includes(accentValues, accentValue) {
-					accentValue = "default"
-				}
-				accentOption := accentOptions[0]
-				for i, value := range accentValues {
-					if value == accentValue {
-						accentOption = accentOptions[i]
+				accentLabel := func(accentValue string) string {
+					if strings.HasPrefix(accentValue, "#") {
+						accentValue = "custom"
 					}
+					if !includes(accentValues, accentValue) {
+						accentValue = "default"
+					}
+					for i, value := range accentValues {
+						if value == accentValue {
+							return accentOptions[i]
+						}
+					}
+					return accentOptions[0]
 				}
-				a.setting(c, locales.In(a.language()).CustomColor(), "", func() {
-					if transitionedSelect(c, &accentOption, accentOptions).Width(150).Label(locales.In(a.language()).CustomColor()).Changed() {
+				a.setting(locales.In(a.language()).CustomColor(), "", func() {
+					accentOption := ui.NewSignal(accentLabel(accentField.Peek()))
+					ui.Watch(func() string {
+						return accentLabel(accentField.Get())
+					}, func(v, _ string) { accentOption.Set(v) })
+					transitionedSelect(accentOption, accentOptions).Style(style.Width(150)).Label(locales.In(a.language()).CustomColor()).OnChange(func() {
+						selected := accentOption.Peek()
 						for i, option := range accentOptions {
-							if accentOption == option {
-								accentValue = accentValues[i]
+							if selected == option {
+								accentValue := accentValues[i]
 								if accentValue == "custom" {
 									a.customAccent = "#007aff"
-									a.settings.Accent = a.customAccent
-								} else {
-									a.settings.Accent = accentValue
+									accentValue = a.customAccent
 								}
+								a.settings.Update(func(s *storage.Settings) { s.Accent = accentValue })
 								a.saveSettings()
 								break
 							}
 						}
-					}
+					})
 				})
-				if strings.HasPrefix(a.settings.Accent, "#") {
-					color := ui.Hex(a.settings.Accent)
-					if ui.ColorPicker(c, &color).Label(locales.In(a.language()).CustomColor()).Changed() {
-						a.settings.Accent = fmt.Sprintf("#%02x%02x%02x", color.R, color.G, color.B)
+				ui.Show(func() bool {
+					return strings.HasPrefix(accentField.Get(), "#")
+				}, func() {
+					color := ui.NewSignal(style.Hex(accentField.Peek()))
+					ui.Watch(func() style.Color {
+						return style.Hex(accentField.Get())
+					}, func(v, _ style.Color) { color.Set(v) })
+					ui.ColorPicker(color).Label(locales.In(a.language()).CustomColor()).OnChange(func() {
+						c := color.Peek()
+						hex := fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
+						a.settings.Update(func(s *storage.Settings) { s.Accent = hex })
 						a.saveSettings()
-					}
-				}
-				a.setting(c, locales.In(a.language()).Language(), "", func() {
+					})
+				})
+				a.setting(locales.In(a.language()).Language(), "", func() {
 					languageValues := mygo.App.Languages()
 					languageOptions := make([]string, len(languageValues))
-					languageOption := ""
 					for i, tag := range languageValues {
 						languageOptions[i] = i18n.Autonym(tag)
-						if tag == a.language() {
-							languageOption = languageOptions[i]
-						}
 					}
-					if transitionedSelect(c, &languageOption, languageOptions).Width(150).Label(locales.In(a.language()).Language()).Changed() {
+					currentLanguageOption := func() string {
+						for i, tag := range languageValues {
+							if tag == a.language() {
+								return languageOptions[i]
+							}
+						}
+						return ""
+					}
+					languageOption := ui.NewSignal(currentLanguageOption())
+					ui.Watch(func() string {
+						langField.Get()
+						return currentLanguageOption()
+					}, func(v, _ string) { languageOption.Set(v) })
+					transitionedSelect(languageOption, languageOptions).Style(style.Width(150)).Label(locales.In(a.language()).Language()).OnChange(func() {
+						selected := languageOption.Peek()
 						for i, option := range languageOptions {
-							if languageOption == option {
+							if selected == option {
 								a.setLanguage(languageValues[i])
 								a.saveSettings()
-								if a.settings.ActiveID != "" {
-									a.activate(a.settings.ActiveID)
+								if activeID := a.settings.Peek().ActiveID; activeID != "" {
+									a.activate(activeID)
 								}
 								break
 							}
 						}
-					}
-				})
-			})
-			a.card(c, locales.In(a.language()).App(), func() {
-				a.setting(c, locales.In(a.language()).EnableTray(), "", func() {
-					if transitionedSwitch(c, &a.settings.TrayEnabled).Label(locales.In(a.language()).EnableTray()).Changed() {
-						a.configureTray()
-						a.saveSettings()
-					}
-				})
-				a.setting(c, locales.In(a.language()).MinimizeToTray(), "", func() {
-					if transitionedSwitch(c, &a.settings.MinimizeToTray).Label(locales.In(a.language()).MinimizeToTray()).Changed() {
-						a.configureTray()
-						a.saveSettings()
-					}
-				})
-				a.setting(c, locales.In(a.language()).KeepTrayInBackground(), "", func() {
-					if transitionedSwitch(c, &a.settings.CloseToTray).Label(locales.In(a.language()).KeepTrayInBackground()).Changed() {
-						a.configureTray()
-						a.saveSettings()
-					}
-				})
-				a.setting(c, locales.In(a.language()).OpenAtLogin(), "", func() {
-					enabled := a.settings.OpenAtLogin
-					if transitionedSwitch(c, &enabled).Disabled(a.busy["login"]).Label(locales.In(a.language()).OpenAtLogin()).Changed() {
-						next := enabled
-						a.do("login", func(context.Context) error { return mygo.App.SetOpenAtLogin(next) }, func() { a.settings.OpenAtLogin = next; a.saveSettings() })
-					}
-				})
-			})
-			a.card(c, locales.In(a.language()).Servers(), func() {
-				for _, s := range a.settings.Servers {
-					s := s
-					ui.Row(c.Key(s.ID)).FillWidth().Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
-						ui.Column(c).Grow(1).MinWidth(180).MaxWidthPercent(100).Gap(4).Children(func() {
-							ui.Text(c, s.Name).FillWidth()
-							a.label(c, s.URL).FillWidth().Selectable()
-						})
-						transitionedButton(c, locales.In(a.language()).Connect()).OnClick(func() { a.activate(s.ID); a.page = "overview" })
-						transitionedButton(c, locales.In(a.language()).EditServer()).OnClick(func() { a.editServer(s.ID) })
 					})
-				}
-				transitionedButton(c, locales.In(a.language()).NewServer()).OnClick(func() { a.editServer("") })
+				})
 			})
-			a.card(c, locales.In(a.language()).About(), func() {
-				ui.Text(c, "BoxPilot 0.1.0")
+			a.card(locales.In(a.language()).App(), func() {
+				a.setting(locales.In(a.language()).EnableTray(), "", func() {
+					trayEnabled := ui.NewSignal(trayEnabledField.Peek())
+					ui.Watch(trayEnabledField.Get, func(v, _ bool) { trayEnabled.Set(v) })
+					transitionedSwitch(trayEnabled, "").Label(locales.In(a.language()).EnableTray()).OnChange(func() {
+						next := trayEnabled.Peek()
+						a.settings.Update(func(s *storage.Settings) { s.TrayEnabled = next })
+						a.configureTray()
+						a.saveSettings()
+					})
+				})
+				a.setting(locales.In(a.language()).MinimizeToTray(), "", func() {
+					minToTray := ui.NewSignal(minToTrayField.Peek())
+					ui.Watch(minToTrayField.Get, func(v, _ bool) { minToTray.Set(v) })
+					transitionedSwitch(minToTray, "").Label(locales.In(a.language()).MinimizeToTray()).OnChange(func() {
+						next := minToTray.Peek()
+						a.settings.Update(func(s *storage.Settings) { s.MinimizeToTray = next })
+						a.configureTray()
+						a.saveSettings()
+					})
+				})
+				a.setting(locales.In(a.language()).KeepTrayInBackground(), "", func() {
+					closeToTray := ui.NewSignal(closeToTrayField.Peek())
+					ui.Watch(closeToTrayField.Get, func(v, _ bool) { closeToTray.Set(v) })
+					transitionedSwitch(closeToTray, "").Label(locales.In(a.language()).KeepTrayInBackground()).OnChange(func() {
+						next := closeToTray.Peek()
+						a.settings.Update(func(s *storage.Settings) { s.CloseToTray = next })
+						a.configureTray()
+						a.saveSettings()
+					})
+				})
+				a.setting(locales.In(a.language()).OpenAtLogin(), "", func() {
+					enabled := ui.NewSignal(openAtLoginField.Peek())
+					ui.Watch(openAtLoginField.Get, func(v, _ bool) { enabled.Set(v) })
+					transitionedSwitch(enabled, "").Disabled(func() bool { a.busyRev.Get(); return a.busy["login"] }).Label(locales.In(a.language()).OpenAtLogin()).OnChange(func() {
+						next := enabled.Peek()
+						a.do("login", func(context.Context) error { return mygo.App.SetOpenAtLogin(next) }, func() {
+							a.settings.Update(func(s *storage.Settings) { s.OpenAtLogin = next })
+							a.saveSettings()
+						})
+					})
+				})
+			})
+			a.card(locales.In(a.language()).Servers(), func() {
+				ui.ForStore(serversField, func(s storage.Server) string { return s.ID }, func(srv *ui.Store[storage.Server]) {
+					id := srv.Peek().ID
+					nameField := srv.Field(func(s *storage.Server) *string { return &s.Name })
+					urlField := srv.Field(func(s *storage.Server) *string { return &s.URL })
+					ui.Row().Key(id).Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Wrap(true)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(180), style.MaxWidth(style.Percent(100)), style.Gap(4)).Children(func() {
+							ui.Text(nameField.Get).Style(style.Width(style.Fill))
+							a.labelDyn(urlField.Get).Style(style.Width(style.Fill)).Selectable()
+						})
+						transitionedButton(locales.In(a.language()).Connect()).OnClick(func() { a.activate(id); a.page.Set("overview") })
+						transitionedButton(locales.In(a.language()).EditServer()).OnClick(func() { a.editServer(id) })
+					})
+				})
+				transitionedButton(locales.In(a.language()).NewServer()).OnClick(func() { a.editServer("") })
+			})
+			a.card(locales.In(a.language()).About(), func() {
+				ui.Text("BoxPilot 0.1.0")
 			})
 		})
 	})
 }
+
 func (a *App) editServer(id string) {
 	a.serverFormRevision++
 	revision := a.serverFormRevision
-	a.serverLoading = false
-	a.serverID = id
-	a.serverName = ""
-	a.serverURL = "http://127.0.0.1:9090"
-	a.serverSecret = ""
+	a.serverLoading.Set(false)
+	a.serverID.Set(id)
+	a.serverName.Set("")
+	a.serverURL.Set("http://127.0.0.1:9090")
+	a.serverSecret.Set("")
 	a.serverSecretRequired = false
-	a.serverRemember = "session"
-	a.serverHTTPConsent = false
-	a.serverFileConsent = false
-	for _, s := range a.settings.Servers {
+	a.serverRemember.Set("session")
+	a.serverHTTPConsent.Set(false)
+	a.serverFileConsent.Set(false)
+	for _, s := range a.settings.Peek().Servers {
 		if s.ID == id {
-			a.serverName = s.Name
-			a.serverURL = s.URL
-			a.serverRemember = s.Remember
-			a.serverSecret = a.secretCache[id]
-			a.serverFileConsent = s.Remember == "file"
-			if a.serverSecret == "" && s.Remember != "session" {
+			a.serverName.Set(s.Name)
+			a.serverURL.Set(s.URL)
+			a.serverRemember.Set(s.Remember)
+			a.serverSecret.Set(a.secretCache[id])
+			a.serverFileConsent.Set(s.Remember == "file")
+			if a.serverSecret.Peek() == "" && s.Remember != "session" {
 				server := s
 				var secret string
 				var loadErr error
-				a.serverLoading = true
+				a.serverLoading.Set(true)
 				a.do(fmt.Sprintf("edit-credential-%d", revision), func(context.Context) error {
 					secret, loadErr = storage.LoadSecret(a.root, server.ID, server.Remember)
 					return nil
 				}, func() {
-					if a.serverDialog && a.serverID == server.ID && a.serverFormRevision == revision {
-						a.serverLoading = false
+					if a.serverDialog.Peek() && a.serverID.Peek() == server.ID && a.serverFormRevision == revision {
+						a.serverLoading.Set(false)
 						if loadErr != nil {
 							a.fail(loadErr)
 							return
 						}
-						a.serverSecret = secret
+						a.serverSecret.Set(secret)
 						a.secretCache[server.ID] = secret
 					}
 				})
 			}
 		}
 	}
-	a.serverDialog = true
+	a.serverDialog.Set(true)
 }
-func (a *App) serverForm(c *ui.Context) {
-	_, height := c.Size()
-	ui.DialogBase(c, &a.serverDialog, func(back, panel ui.Element) {
+
+func (a *App) serverForm() {
+	c := ui.Current()
+	ui.DialogBase(a.serverDialog, func(back, panel ui.Element) {
 		animateDialog(back, panel)
-		back.Background(ui.RGBA(0, 0, 0, .32))
-		panel.Width(480).MaxWidthPercent(94).MaxHeight(620).MaxHeightPercent(94).Padding(24).Radius(20).Background(a.palette.card).Gap(14)
-		serverTitle := locales.In(a.language()).NewServer()
-		if a.serverID != "" {
-			serverTitle = locales.In(a.language()).EditServer()
-		}
-		ui.Text(c, serverTitle).FontSize(20).Bold().FillWidth().Shrink(0)
+		back.Style(dialogBackdropStyle)
+		panel.Style(
+			style.Width(480),
+			style.MaxWidth(style.Percent(94)),
+			style.MaxHeight(func() style.Length {
+				h := c.Size().Get().Height
+				return style.Px(min(620, h*0.94))
+			}),
+			style.Padding(24),
+			style.Radius(20),
+			style.Background(colorCard),
+			style.Gap(14),
+		)
+		ui.Text(func() string {
+			if a.serverID.Get() != "" {
+				return locales.In(a.language()).EditServer()
+			}
+			return locales.In(a.language()).NewServer()
+		}).Style(style.FontSize(20), style.FontWeight(style.Bold), style.Width(style.Fill), style.NoShrink(true))
 		// 标题和操作区不参与收缩，长文案只占用中间的滚动区域。
-		ui.Scroll(c.Key("server-form-fields")).MaxHeight(min(400, height-200)).MinHeight(0).FillWidth().Label(locales.In(a.language()).ServerDetails()).Children(func() {
-			ui.Column(c).FillWidth().Gap(14).Shrink(0).Children(func() {
-				a.field(c, locales.In(a.language()).Name(), func() {
-					ui.TextInput(c.Key("server-name"), &a.serverName).FillWidth().Label(locales.In(a.language()).Name())
+		ui.ScrollView().Key("server-form-fields").Style(
+			style.MaxHeight(func() style.Length {
+				h := c.Size().Get().Height
+				return style.Px(max(0, min(400, h-200)))
+			}),
+			style.MinHeight(0),
+			style.Width(style.Fill),
+		).Label(locales.In(a.language()).ServerDetails()).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(14), style.NoShrink(true)).Children(func() {
+				a.field(locales.In(a.language()).Name(), func() {
+					ui.TextInput(a.serverName).Style(style.Width(style.Fill)).Key("server-name").Label(locales.In(a.language()).Name())
 				})
-				a.field(c, locales.In(a.language()).Url(), func() {
-					ui.TextInput(c.Key("server-url"), &a.serverURL).FillWidth().Label(locales.In(a.language()).Url())
+				a.field(locales.In(a.language()).Url(), func() {
+					ui.TextInput(a.serverURL).Style(style.Width(style.Fill)).Key("server-url").Label(locales.In(a.language()).Url())
 				})
-				a.field(c, locales.In(a.language()).Secret(), func() {
-					ui.TextInput(c.Key("server-secret"), &a.serverSecret).Password().Disabled(a.serverLoading).FillWidth().Label(locales.In(a.language()).Secret())
+				a.field(locales.In(a.language()).Secret(), func() {
+					ui.TextInput(a.serverSecret).Password(true).Style(style.Width(style.Fill)).Key("server-secret").Disabled(a.serverLoading.Get).Label(locales.In(a.language()).Secret())
 				})
-				a.field(c, locales.In(a.language()).StorageMode(), func() {
-					transitionedSelect(c, &a.serverRemember, []string{"session", "keychain", "file"}).FillWidth().Label(locales.In(a.language()).StorageMode())
+				a.field(locales.In(a.language()).StorageMode(), func() {
+					transitionedSelect(a.serverRemember, []string{"session", "keychain", "file"}).Style(style.Width(style.Fill)).Label(locales.In(a.language()).StorageMode())
 				})
-				a.label(c, locales.In(a.language()).SessionThisSessionKeychainSystemCredentialStoreFilePlaintext()).FillWidth()
-				if a.serverRemember == "file" {
-					transitionedCheckbox(c, &a.serverFileConsent, locales.In(a.language()).IConsentToPlaintextStorageInAPrivateLocalFile()).FillWidth()
-				}
-				if insecureRemote(a.serverURL) {
-					ui.Text(c, locales.In(a.language()).WarningHTTPMayExposeYourSecretToNetworkObservers()).TextColor(a.palette.danger).FontSize(12).FillWidth()
-					transitionedCheckbox(c, &a.serverHTTPConsent, locales.In(a.language()).IUnderstandAndAllowThisPlaintextConnection()).FillWidth()
-				}
+				a.label(locales.In(a.language()).SessionThisSessionKeychainSystemCredentialStoreFilePlaintext()).Style(style.Width(style.Fill))
+				ui.Show(func() bool { return a.serverRemember.Get() == "file" }, func() {
+					transitionedCheckbox(a.serverFileConsent, locales.In(a.language()).IConsentToPlaintextStorageInAPrivateLocalFile()).Style(style.Width(style.Fill))
+				})
+				ui.Show(func() bool { return insecureRemote(a.serverURL.Get()) }, func() {
+					ui.Text(locales.In(a.language()).WarningHTTPMayExposeYourSecretToNetworkObservers()).Style(style.TextColor(colorBad), style.FontSize(12), style.Width(style.Fill))
+					transitionedCheckbox(a.serverHTTPConsent, locales.In(a.language()).IUnderstandAndAllowThisPlaintextConnection()).Style(style.Width(style.Fill))
+				})
 			})
 		})
 		// 分成两行，避免小窗口内测试连接、删除与保存操作互相挤压。
-		ui.Column(c).FillWidth().Gap(10).Shrink(0).Children(func() {
-			ui.Row(c).FillWidth().Gap(10).Children(func() {
-				if a.serverID != "" {
-					transitionedButton(c, locales.In(a.language()).Delete()).TextColor(a.palette.danger).OnClick(func() {
-						a.confirm(locales.In(a.language()).Delete(), a.serverName, func() { a.deleteServer() })
+		ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+				ui.Show(func() bool { return a.serverID.Get() != "" }, func() {
+					transitionedButton(locales.In(a.language()).Delete()).Style(style.TextColor(colorBad)).OnClick(func() {
+						a.confirm(locales.In(a.language()).Delete(), a.serverName.Peek(), func() { a.deleteServer() })
 					})
-				}
-				transitionedButton(c, locales.In(a.language()).TestConnection()).Disabled(a.busy["probe"] || insecureRemote(a.serverURL) && !a.serverHTTPConsent).OnClick(a.probeServer)
+				})
+				transitionedButton(locales.In(a.language()).TestConnection()).Disabled(func() bool {
+					a.busyRev.Get()
+					return a.busy["probe"] || insecureRemote(a.serverURL.Get()) && !a.serverHTTPConsent.Get()
+				}).OnClick(a.probeServer)
 			})
-			ui.Row(c).FillWidth().Gap(10).Children(func() {
-				ui.Spacer(c)
-				transitionedButton(c, locales.In(a.language()).Cancel()).OnClick(func() { a.serverDialog = false })
-				transitionedPrimaryButton(c, locales.In(a.language()).Save()).Disabled(a.busy["save-server"] || a.serverLoading || a.storageBlocked).OnClick(a.saveServer)
+			ui.Row().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+				ui.Spacer()
+				transitionedButton(locales.In(a.language()).Cancel()).OnClick(func() { a.serverDialog.Set(false) })
+				transitionedPrimaryButton(locales.In(a.language()).Save()).Disabled(func() bool {
+					a.busyRev.Get()
+					return a.busy["save-server"] || a.serverLoading.Get() || a.storageBlocked.Get()
+				}).OnClick(a.saveServer)
 			})
 		})
 	})
 }
+
 func insecureRemote(address string) bool {
 	if !strings.Contains(address, "://") {
 		address = "http://" + address
@@ -270,8 +356,9 @@ func insecureRemote(address string) bool {
 	ip := net.ParseIP(host)
 	return ip == nil || !ip.IsLoopback()
 }
+
 func (a *App) formServer() (api.Server, error) {
-	address := tidy(a.serverURL)
+	address := tidy(a.serverURL.Peek())
 	if !strings.Contains(address, "://") {
 		address = "http://" + address
 	}
@@ -279,15 +366,16 @@ func (a *App) formServer() (api.Server, error) {
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
 		return api.Server{}, errors.New(locales.In(a.language()).EnterAValidHttpSAPIURLWithoutUserInfoQueryOrFragment())
 	}
-	if insecureRemote(address) && !a.serverHTTPConsent {
+	if insecureRemote(address) && !a.serverHTTPConsent.Peek() {
 		return api.Server{}, errors.New(locales.In(a.language()).ConfirmThePlaintextConnectionWarningFirst())
 	}
-	name := tidy(a.serverName)
+	name := tidy(a.serverName.Peek())
 	if name == "" {
 		name = u.Host
 	}
-	return api.Server{ID: a.serverID, Name: name, URL: strings.TrimRight(address, "/"), Secret: a.serverSecret}, nil
+	return api.Server{ID: a.serverID.Peek(), Name: name, URL: strings.TrimRight(address, "/"), Secret: a.serverSecret.Peek()}, nil
 }
+
 func (a *App) probeServer() {
 	server, err := a.formServer()
 	if err != nil {
@@ -306,8 +394,9 @@ func (a *App) probeServer() {
 		return client.Probe(ctx)
 	}, nil)
 }
+
 func (a *App) saveServer() {
-	if a.storageBlocked || a.closing {
+	if a.storageBlocked.Peek() || a.closing.Peek() {
 		return
 	}
 	server, err := a.formServer()
@@ -315,8 +404,8 @@ func (a *App) saveServer() {
 		a.fail(err)
 		return
 	}
-	mode := a.serverRemember
-	if mode == "file" && !a.serverFileConsent {
+	mode := a.serverRemember.Peek()
+	if mode == "file" && !a.serverFileConsent.Peek() {
 		a.fail(errors.New(locales.In(a.language()).PlaintextCredentialStorageRequiresConsent()))
 		return
 	}
@@ -324,7 +413,7 @@ func (a *App) saveServer() {
 		server.ID = storage.GenerateID()
 	}
 	oldMode := ""
-	for _, s := range a.settings.Servers {
+	for _, s := range a.settings.Peek().Servers {
 		if s.ID == server.ID {
 			oldMode = s.Remember
 		}
@@ -338,20 +427,29 @@ func (a *App) saveServer() {
 	}, func() {
 		a.secretCache[server.ID] = server.Secret
 		entry := storage.Server{ID: server.ID, Name: server.Name, URL: server.URL, Remember: mode}
-		found := false
-		for i, s := range a.settings.Servers {
-			if s.ID == entry.ID {
-				a.settings.Servers[i] = entry
-				found = true
+		a.settings.Update(func(st *storage.Settings) {
+			next := append([]storage.Server(nil), st.Servers...)
+			found := false
+			for i, s := range next {
+				if s.ID == entry.ID {
+					next[i] = entry
+					found = true
+				}
 			}
-		}
-		if !found {
-			a.settings.Servers = append(a.settings.Servers, entry)
-		}
-		a.serverDialog = false
+			if !found {
+				next = append(next, entry)
+			}
+			st.Servers = next
+		})
+		a.serverDialog.Set(false)
 		// 直到落盘及旧凭据清理完成前，禁止再次迁移到可能被清理的存储。
 		a.busy["save-server"] = true
-		a.queueSettingsTransaction(a.settings, func() error {
+		a.touchBusy()
+		snap := a.settings.Peek()
+		snap.Servers = append([]storage.Server(nil), snap.Servers...)
+		snap.Cards = append([]string(nil), snap.Cards...)
+		snap.DisabledCards = append([]string(nil), snap.DisabledCards...)
+		a.queueSettingsTransaction(snap, func() error {
 			if oldMode != "" && oldMode != mode {
 				if err := storage.DeleteSecret(a.root, server.ID, oldMode); err != nil {
 					return localizedCauseError{message: locales.In(a.language()).CredentialsSavedCleanupFailure(err.Error()), cause: err}
@@ -359,36 +457,46 @@ func (a *App) saveServer() {
 			}
 			return nil
 		}, func(error) {
-			a.post(func() { delete(a.busy, "save-server") })
+			a.post(func() {
+				delete(a.busy, "save-server")
+				a.touchBusy()
+			})
 		})
 		a.activate(server.ID)
-		a.page = "overview"
+		a.page.Set("overview")
 	})
 }
+
 func (a *App) deleteServer() {
-	if a.busy["save-server"] || a.storageBlocked || a.closing {
+	if a.busy["save-server"] || a.storageBlocked.Peek() || a.closing.Peek() {
 		return
 	}
-	id := a.serverID
+	id := a.serverID.Peek()
 	mode := "session"
-	for _, server := range a.settings.Servers {
+	for _, server := range a.settings.Peek().Servers {
 		if server.ID == id {
 			mode = server.Remember
 			break
 		}
 	}
 	a.do("delete-server", func(context.Context) error { return storage.DeleteSecret(a.root, id, mode) }, func() {
-		var servers []storage.Server
-		for _, s := range a.settings.Servers {
-			if s.ID != id {
-				servers = append(servers, s)
+		wasActive := false
+		a.settings.Update(func(st *storage.Settings) {
+			var servers []storage.Server
+			for _, s := range st.Servers {
+				if s.ID != id {
+					servers = append(servers, s)
+				}
 			}
-		}
-		a.settings.Servers = servers
+			st.Servers = servers
+			if st.ActiveID == id {
+				st.ActiveID = localID
+				wasActive = true
+			}
+		})
 		delete(a.secretCache, id)
-		a.serverDialog = false
-		if a.settings.ActiveID == id {
-			a.settings.ActiveID = localID
+		a.serverDialog.Set(false)
+		if wasActive {
 			a.disconnect()
 		}
 		a.saveSettings()

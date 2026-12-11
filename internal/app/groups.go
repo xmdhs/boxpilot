@@ -3,11 +3,12 @@ package app
 import (
 	"context"
 	"fmt"
-	"github.com/xmdhs/boxpilot/locales"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xmdhs/boxpilot/internal/api"
 	"github.com/xmdhs/boxpilot/internal/gen/daemon"
+	"github.com/xmdhs/boxpilot/locales"
 )
 
 type groupExpandOverride struct {
@@ -26,6 +27,7 @@ func (a *App) groupExpanded(group *daemon.Group) bool {
 }
 
 func (a *App) confirmGroupExpansion(groups []*daemon.Group) {
+	changed := false
 	for _, group := range groups {
 		if group == nil {
 			continue
@@ -33,13 +35,18 @@ func (a *App) confirmGroupExpansion(groups []*daemon.Group) {
 		tag := group.GetTag()
 		if override, ok := a.groupExpandOverrides[tag]; ok && (override.generation != a.generation || override.expanded == group.GetIsExpand()) {
 			delete(a.groupExpandOverrides, tag)
+			changed = true
 		}
+	}
+	if changed {
+		a.touchGroupExpand()
 	}
 }
 
 func (a *App) rollbackGroupExpansion(tag string, generation uint64, expanded bool) {
 	if override, ok := a.groupExpandOverrides[tag]; ok && override.generation == generation && override.expanded == expanded {
 		delete(a.groupExpandOverrides, tag)
+		a.touchGroupExpand()
 	}
 }
 
@@ -58,111 +65,188 @@ func (a *App) toggleGroup(group *daemon.Group) {
 		a.groupExpandOverrides = make(map[string]groupExpandOverride)
 	}
 	a.groupExpandOverrides[tag] = groupExpandOverride{expanded: next, generation: generation}
+	a.touchGroupExpand()
 	a.rpcWithCallbacks(key, func(ctx context.Context, client *api.Client) error {
 		return client.SetGroupExpand(ctx, tag, next)
 	}, nil, func(err error) {
 		if generation == a.generation {
-			if override, ok := a.groupExpandOverrides[tag]; ok && override.generation == generation && override.expanded == next {
-				delete(a.groupExpandOverrides, tag)
-			}
+			a.rollbackGroupExpansion(tag, generation, next)
 			a.fail(err)
 		}
 	})
 }
 
-func (a *App) groups(c *ui.Context) {
-	a.pageTitle(c, locales.In(a.language()).Groups(), nil)
-	a.unsupported(c, "groups")
-	if len(a.snapshot.Groups) == 0 {
-		a.empty(c, locales.In(a.language()).NoGroups())
-		return
-	}
-	windowWidth, _ := c.Size()
-	ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-		ui.Column(c).Gap(16).FillWidth().Children(func() {
-			for _, g := range a.snapshot.Groups {
-				g := g
-				ui.Column(c.Key(g.GetTag())).FillWidth().Padding(20).Gap(16).Radius(16).Background(a.palette.card).Border(1, a.palette.border).Children(func() {
-					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, g.GetTag()).Bold()
-						a.label(c, g.GetType()).Grow(1)
-						a.pill(c, fmt.Sprint(len(g.GetItems())), a.palette.muted)
-						a.iconButtonDisabled(c, "test-"+g.GetTag(), locales.In(a.language()).UrlTest(), "speed", a.busy["test-"+g.GetTag()], func() {
-							a.rpc("test-"+g.GetTag(), func(ctx context.Context, client *api.Client) error { return client.URLTest(ctx, g.GetTag()) })
-						})
-						expanded := a.groupExpanded(g)
-						expandLabel := locales.In(a.language()).Expand()
-						expandIcon := "expand_more"
-						if expanded {
-							expandLabel = locales.In(a.language()).Collapse()
-							expandIcon = "expand_less"
+func (a *App) groups() {
+	c := ui.Current()
+	size := c.Size()
+	a.pageTitle(locales.In(a.language()).Groups(), nil)
+	a.unsupported("groups")
+
+	groupsField := a.snapshot.Field(func(sn *api.Snapshot) *[]*daemon.Group { return &sn.Groups })
+	isEmpty := a.snapshot.Select(func(sn *api.Snapshot) bool { return len(sn.Groups) == 0 })
+
+	ui.Show(isEmpty.Get, func() {
+		a.empty(locales.In(a.language()).NoGroups())
+	}, func() {
+		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+			ui.Column().Style(s.Gap(16), s.Width(s.Fill)).Children(func() {
+				ui.ForStore(groupsField, func(g *daemon.Group) string { return g.GetTag() }, func(group *ui.Store[*daemon.Group]) {
+					tag := group.Peek().GetTag()
+					groupType := group.Select(func(g **daemon.Group) string { return (*g).GetType() })
+					itemCount := group.Select(func(g **daemon.Group) string { return fmt.Sprint(len((*g).GetItems())) })
+					selectable := group.Select(func(g **daemon.Group) bool { return (*g).GetSelectable() })
+					selectedTag := group.Select(func(g **daemon.Group) string { return (*g).GetSelected() })
+					selectedSel := ui.NewSelector(selectedTag)
+					isExpandServer := group.Select(func(g **daemon.Group) bool { return (*g).GetIsExpand() })
+					expanded := ui.NewMemo(func() bool {
+						a.groupExpandRev.Get()
+						if override, ok := a.groupExpandOverrides[tag]; ok && override.generation == a.generation {
+							return override.expanded
 						}
-						a.iconButtonDisabled(c, "expand-"+g.GetTag(), expandLabel, expandIcon, a.busy["expand-"+g.GetTag()], func() {
-							a.toggleGroup(g)
-						})
+						return isExpandServer.Get()
 					})
-					if a.groupExpanded(g) {
-						ui.Row(c.Key("group-items-" + g.GetTag())).Wrap().AlignItems(ui.Stretch).Gap(9).FillWidth().Transition(groupContentTransition).Children(func() {
-							for _, item := range g.GetItems() {
-								item := item
-								b := ui.ButtonBase(c.Key(item.GetTag())).Basis(groupItemMinWidth(windowWidth)).Grow(1).MinWidth(0).Padding(12).Radius(10).Border(1, a.palette.border).MinHeight(68).Label(item.GetTag()).Transition(interactionTransition)
-								if item.GetTag() == g.GetSelected() {
-									b.Background(a.palette.soft).Border(1, a.palette.accent)
-								} else if b.Hovered() {
-									b.Background(a.palette.hover)
-								}
-								b.Children(func() {
-									ui.Column(c).FillWidth().Gap(6).Children(func() {
-										ui.Text(c, item.GetTag()).SingleLine()
-										ui.Row(c).Gap(6).Children(func() {
-											a.label(c, item.GetType()).FontSize(11).Grow(1)
-											if item.GetUrlTestDelay() > 0 {
-												ui.Text(c, fmt.Sprintf("%d ms", item.GetUrlTestDelay())).Font("monospace").FontSize(11).TextColor(a.delayColor(item.GetUrlTestDelay()))
+					itemsField := group.Field(func(g **daemon.Group) *[]*daemon.GroupItem { return &(*g).Items })
+
+					ui.Column().Key(tag).Style(
+						s.Width(s.Fill),
+						s.Padding(20),
+						s.Gap(16),
+						s.Radius(16),
+						s.Background(colorCard),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Border),
+					).Children(func() {
+						ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
+							ui.Text(tag).Style(s.FontWeight(s.Bold))
+							a.labelDyn(groupType.Get).Style(s.Grow(1))
+							a.pillDyn(itemCount.Get, func() s.Color { return s.Palette.TextMuted })
+							a.iconButtonDisabledFn("test-"+tag, locales.In(a.language()).UrlTest(), "speed", func() bool {
+								a.busyRev.Get()
+								return a.busy["test-"+tag]
+							}, func() {
+								a.rpc("test-"+tag, func(ctx context.Context, client *api.Client) error { return client.URLTest(ctx, tag) })
+							})
+							ui.Show(expanded.Get, func() {
+								a.iconButtonDisabledFn("expand-"+tag, locales.In(a.language()).Collapse(), "expand_less", func() bool {
+									a.busyRev.Get()
+									return a.busy["expand-"+tag]
+								}, func() {
+									a.toggleGroup(group.Peek())
+								})
+							}, func() {
+								a.iconButtonDisabledFn("expand-"+tag, locales.In(a.language()).Expand(), "expand_more", func() bool {
+									a.busyRev.Get()
+									return a.busy["expand-"+tag]
+								}, func() {
+									a.toggleGroup(group.Peek())
+								})
+							})
+						})
+
+						ui.Show(expanded.Get, func() {
+							ui.Row().Key("group-items-"+tag).Style(s.Wrap(true), s.Align(s.Stretch), s.Gap(9), s.Width(s.Fill), groupContentTransition).Children(func() {
+								ui.ForStore(itemsField, func(it *daemon.GroupItem) string { return it.GetTag() }, func(item *ui.Store[*daemon.GroupItem]) {
+									itemTag := item.Peek().GetTag()
+									itemType := item.Select(func(it **daemon.GroupItem) string { return (*it).GetType() })
+									delay := item.Select(func(it **daemon.GroupItem) int32 { return (*it).GetUrlTestDelay() })
+
+									b := ui.ButtonBase().Key(itemTag).Label(itemTag).Style(
+										s.Basis(func() s.Length { return s.Px(groupItemMinWidth(size.Get().Width)) }),
+										s.Grow(1),
+										s.MinWidth(0),
+										s.Padding(12),
+										s.Radius(10),
+										s.BorderWidth(1),
+										s.BorderColor(func() s.Color {
+											if selectedSel.Is(itemTag) {
+												return s.Palette.Accent
 											}
+											return s.Palette.Border
+										}),
+										s.Background(func() s.Color {
+											if selectedSel.Is(itemTag) {
+												return s.Palette.SurfacePressed
+											}
+											return s.Color{}
+										}),
+										s.Hover(s.Background(s.Palette.SurfaceHover)),
+										s.MinHeight(68),
+										interactionTransition,
+									)
+									b.Children(func() {
+										ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+											ui.Text(itemTag).Style(s.SingleLine(true))
+											ui.Row().Style(s.Gap(6)).Children(func() {
+												a.labelDyn(itemType.Get).Style(s.FontSize(11), s.Grow(1))
+												ui.Show(func() bool { return delay.Get() > 0 }, func() {
+													ui.Text(func() string {
+														return fmt.Sprintf("%d ms", delay.Get())
+													}).Style(
+														s.Font("monospace"),
+														s.FontSize(11),
+														s.TextColor(func() s.Color { return a.delayColor(delay.Get()) }),
+													)
+												})
+											})
+										})
+									})
+									b.Disabled(func() bool {
+										a.busyRev.Get()
+										return !selectable.Get() || a.busy["select-"+tag]
+									}).OnClick(func() {
+										if itemTag != selectedTag.Peek() {
+											a.rpc("select-"+tag, func(ctx context.Context, client *api.Client) error {
+												return client.SelectOutbound(ctx, tag, itemTag)
+											})
+										}
+									})
+									b.ContextMenu(func(m *ui.Menu) {
+										m.Item(locales.In(a.language()).UrlTest()).OnClick(func() {
+											a.rpc("node-test-"+itemTag, func(ctx context.Context, client *api.Client) error { return client.URLTest(ctx, itemTag) })
 										})
 									})
 								})
-								b.Disabled(!g.GetSelectable() || a.busy["select-"+g.GetTag()]).OnClick(func() {
-									if item.GetTag() != g.GetSelected() {
-										a.rpc("select-"+g.GetTag(), func(ctx context.Context, client *api.Client) error {
-											return client.SelectOutbound(ctx, g.GetTag(), item.GetTag())
-										})
-									}
+							})
+						}, func() {
+							ui.Row().Key("group-dots-"+tag).Style(s.Gap(5), s.Wrap(true), groupContentTransition).Children(func() {
+								ui.ForStore(itemsField, func(it *daemon.GroupItem) string { return it.GetTag() }, func(item *ui.Store[*daemon.GroupItem]) {
+									itemTag := item.Peek().GetTag()
+									delay := item.Select(func(it **daemon.GroupItem) int32 { return (*it).GetUrlTestDelay() })
+									dot := ui.Box().Style(
+										s.Width(11),
+										s.Height(11),
+										s.Radius(3),
+										s.Background(func() s.Color { return a.delayColor(delay.Get()) }),
+									).Tooltip(func() string {
+										return fmt.Sprintf("%s · %d ms", itemTag, delay.Get())
+									}).DrawOver(func(p *ui.Painter, r ui.Rect) {
+										if selectedTag.Peek() == itemTag {
+											p.Fill(ui.Rect{X: r.X + 4, Y: r.Y + 4, W: 3, H: 3}, s.Hex("#ffffff"), 2)
+										}
+									})
+									ui.Effect(func() {
+										selectedSel.Is(itemTag)
+										dot.Repaint()
+									})
 								})
-								b.ContextMenu(func(m *ui.Menu) {
-									if m.Item(locales.In(a.language()).UrlTest()).Chosen() {
-										a.rpc("node-test-"+item.GetTag(), func(ctx context.Context, client *api.Client) error { return client.URLTest(ctx, item.GetTag()) })
-									}
-								})
-							}
+							})
 						})
-					} else {
-						ui.Row(c.Key("group-dots-" + g.GetTag())).Gap(5).Wrap().Transition(groupContentTransition).Children(func() {
-							for _, item := range g.GetItems() {
-								color := a.delayColor(item.GetUrlTestDelay())
-								selected := item.GetTag() == g.GetSelected()
-								ui.Box(c).Size(11, 11).Radius(3).Background(color).Tooltip(fmt.Sprintf("%s · %d ms", item.GetTag(), item.GetUrlTestDelay())).DrawOver(func(p *ui.Painter, r ui.Rect) {
-									if selected {
-										p.Fill(ui.Rect{X: r.X + 4, Y: r.Y + 4, W: 3, H: 3}, ui.Hex("#ffffff"), 2)
-									}
-								})
-							}
-						})
-					}
+					})
 				})
-			}
+			})
 		})
 	})
 }
-func (a *App) delayColor(delay int32) ui.Color {
+
+func (a *App) delayColor(delay int32) s.Color {
 	if delay <= 0 {
-		return a.palette.faint
+		return colorFaint
 	}
 	if delay < 800 {
-		return a.palette.good
+		return s.Palette.Success
 	}
 	if delay < 1500 {
-		return a.palette.medium
+		return s.Palette.Warning
 	}
-	return a.palette.bad
+	return colorBad
 }

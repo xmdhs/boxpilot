@@ -33,11 +33,11 @@ func TestCatalogLocalesAndDynamicMessages(t *testing.T) {
 func TestSetLanguageUpdatesStoredChoiceAndNavigation(t *testing.T) {
 	a := &App{}
 	a.setLanguage("en")
-	if a.settings.Language != "en" || a.language() != "en" || pageLabel(a.language(), "overview") != "Overview" {
-		t.Fatalf("English language state did not propagate: settings=%q label=%q", a.settings.Language, pageLabel(a.language(), "overview"))
+	if a.settings.Peek().Language != "en" || a.language() != "en" || pageLabel(a.language(), "overview") != "Overview" {
+		t.Fatalf("English language state did not propagate: settings=%q label=%q", a.settings.Peek().Language, pageLabel(a.language(), "overview"))
 	}
 	a.setLanguage("zh-Hans")
-	if a.settings.Language != "zh-Hans" || a.language() != "zh-Hans" || pageLabel(a.language(), "overview") != "概述" {
-		t.Fatalf("Chinese language state did not propagate: settings=%q label=%q", a.settings.Language, pageLabel(a.language(), "overview"))
+	if a.settings.Peek().Language != "zh-Hans" || a.language() != "zh-Hans" || pageLabel(a.language(), "overview") != "概述" {
+		t.Fatalf("Chinese language state did not propagate: settings=%q label=%q", a.settings.Peek().Language, pageLabel(a.language(), "overview"))
 	}
 }

@@ -7,13 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/xmdhs/boxpilot/internal/storage"
 )
 
 func TestPostDoesNotReadWindowOnWorker(t *testing.T) {
 	const count = 10000
 	callbacks := make(chan func(), count)
-	a := &App{dispatchMain: func(fn func()) { callbacks <- fn }}
+	a := &App{closing: ui.NewSignal(false), dispatchMain: func(fn func()) { callbacks <- fn }}
 	start, done := make(chan struct{}), make(chan struct{})
 	applied := 0
 	go func() {
@@ -36,7 +37,7 @@ func TestPostDoesNotReadWindowOnWorker(t *testing.T) {
 		t.Fatalf("callbacks applied=%d", applied)
 	}
 	a.post(func() { applied++ })
-	a.closing = true
+	a.closing.Set(true)
 	(<-callbacks)()
 	if applied != count {
 		t.Fatal("closing app applied a queued callback")
@@ -48,10 +49,10 @@ func TestImportedProfileResetsRemoteEditor(t *testing.T) {
 	a.newRemoteProfile("remote", "https://old.invalid/config")
 	a.profileLastUpdated = time.Now()
 	a.openImportedProfile(`{"outbounds":[]}`)
-	if a.profileType != "local" || a.profileID != "" || a.profileRemoteURL != "" || a.profileAutoUpdate || a.profileAutoUpdateInterval != "" || !a.profileLastUpdated.IsZero() {
+	if a.profileType != "local" || a.profileID != "" || a.profileRemoteURL.Peek() != "" || a.profileAutoUpdate.Peek() || a.profileAutoUpdateInterval.Peek() != "" || !a.profileLastUpdated.IsZero() {
 		t.Fatal("local import retained remote metadata")
 	}
-	if !a.profileEditor || !a.profileDirty || a.profileContent != `{"outbounds":[]}` {
+	if !a.profileEditor.Peek() || !a.profileDirty || a.profileContent.Peek() != `{"outbounds":[]}` {
 		t.Fatal("imported content was not opened")
 	}
 }
@@ -72,8 +73,12 @@ func TestCredentialMigrationCommitAndClosing(t *testing.T) {
 			callbacks := make(chan func(), 16)
 			a.dispatchMain = func(fn func()) { callbacks <- fn }
 			t.Cleanup(func() { a.cancel(); a.workers.Wait(); a.flushSaves() })
-			a.serverID, a.serverName, a.serverURL = "test-server", "test", "http://127.0.0.1:9"
-			a.serverSecret, a.serverRemember, a.serverFileConsent = "new-secret", storage.RememberFile, true
+			a.serverID.Set("test-server")
+			a.serverName.Set("test")
+			a.serverURL.Set("http://127.0.0.1:9")
+			a.serverSecret.Set("new-secret")
+			a.serverRemember.Set(storage.RememberFile)
+			a.serverFileConsent.Set(true)
 			a.saveServer()
 			var callback func()
 			select {
@@ -86,7 +91,7 @@ func TestCredentialMigrationCommitAndClosing(t *testing.T) {
 				t.Fatalf("old credential deleted before settings commit: %q %v", value, err)
 			}
 			if mode == "closing" {
-				a.closing = true
+				a.closing.Set(true)
 			}
 			if mode == "save-failure" {
 				path := filepath.Join(root, storage.SettingsFile)

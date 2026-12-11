@@ -3,14 +3,17 @@ package app
 import (
 	"context"
 	"fmt"
-	"github.com/xmdhs/boxpilot/locales"
+	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xmdhs/boxpilot/internal/api"
 	"github.com/xmdhs/boxpilot/internal/core"
 	"github.com/xmdhs/boxpilot/internal/gen/daemon"
 	"github.com/xmdhs/boxpilot/internal/model"
+	"github.com/xmdhs/boxpilot/internal/storage"
+	"github.com/xmdhs/boxpilot/locales"
 )
 
 var cardIDs = []string{"upload", "download", "status", "connections", "mode"}
@@ -30,191 +33,323 @@ func (a *App) cardTitle(id string) string {
 	}
 	return id
 }
-func (a *App) overview(c *ui.Context) {
-	a.pageTitle(c, locales.In(a.language()).Overview(), nil)
-	if len(a.settings.Servers) == 0 && len(a.profiles) == 0 {
-		a.overviewProfile(c)
-		return
+
+func (a *App) overview() {
+	c := ui.Current()
+	a.pageTitle(locales.In(a.language()).Overview(), nil)
+
+	uptimeTick := ui.NewSignal(0)
+	var cancelTick func()
+	var armTick func()
+	armTick = func() {
+		if cancelTick != nil {
+			cancelTick()
+		}
+		cancelTick = c.After(time.Second, func() {
+			uptimeTick.Set(uptimeTick.Peek() + 1)
+			armTick()
+		})
 	}
-	if a.client == nil {
-		a.overviewProfile(c)
-		return
-	}
-	ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-		ui.Column(c).Gap(18).FillWidth().Children(func() {
-			statusLabel := locales.In(a.language()).ServiceNotStarted()
-			switch a.snapshot.ServiceStatus.GetStatus() {
-			case daemon.ServiceStatus_STARTING:
-				statusLabel = locales.In(a.language()).ServiceStarting()
-			case daemon.ServiceStatus_STARTED:
-				statusLabel = locales.In(a.language()).ServiceIsRunning()
-			case daemon.ServiceStatus_STOPPING:
-				statusLabel = locales.In(a.language()).ServiceStopping()
-			case daemon.ServiceStatus_FATAL:
-				statusLabel = locales.In(a.language()).ServiceFailedToStart()
-			}
-			ui.Row(c).Gap(12).Wrap().AlignItems(ui.Center).Children(func() {
-				a.pill(c, statusLabel, a.statusColor(a.snapshot.Phase))
-				if a.snapshot.StartedAt > 0 {
-					a.label(c, locales.In(a.language()).Uptime()+" "+model.FormatDuration(time.Since(time.UnixMilli(a.snapshot.StartedAt))))
-					c.After(time.Second)
-				}
-				ui.Spacer(c)
-				a.label(c, a.snapshot.Version)
-			})
-			order := a.settings.Cards
-			if len(order) == 0 {
-				order = cardIDs
-			}
-			ui.Row(c.Key("overview-cards")).Wrap().AlignItems(ui.Stretch).Gap(16).FillWidth().Children(func() {
-				for _, id := range order {
-					id := id
-					if !includes(cardIDs, id) || includes(a.settings.DisabledCards, id) {
-						continue
-					}
-					if id == "mode" && len(a.snapshot.Modes) <= 1 {
-						continue
-					}
-					c.Key("card-" + id)
-					card := a.card(c, a.cardTitle(id), func() {
-						s := a.snapshot.Status
-						switch id {
-						case "upload", "download":
-							value, total := s.GetUplink(), s.GetUplinkTotal()
-							history := a.snapshot.UploadHistory
-							if id == "download" {
-								value, total = s.GetDownlink(), s.GetDownlinkTotal()
-								history = a.snapshot.DownloadHistory
+	startedAt := a.snapshot.Field(func(sn *api.Snapshot) *int64 { return &sn.StartedAt })
+	phase := a.snapshot.Field(func(sn *api.Snapshot) *string { return &sn.Phase })
+	version := a.snapshot.Field(func(sn *api.Snapshot) *string { return &sn.Version })
+	serviceStatus := a.snapshot.Select(func(sn *api.Snapshot) daemon.ServiceStatus_Type { return sn.ServiceStatus.GetStatus() })
+	uploadHist := a.snapshot.Field(func(sn *api.Snapshot) *[]float64 { return &sn.UploadHistory })
+	downloadHist := a.snapshot.Field(func(sn *api.Snapshot) *[]float64 { return &sn.DownloadHistory })
+	uplinkRate := a.snapshot.Select(func(sn *api.Snapshot) string {
+		if !sn.Status.GetTrafficAvailable() {
+			return "…"
+		}
+		return model.FormatBytes(uint64(max(0, sn.Status.GetUplink()))) + "/s"
+	})
+	downlinkRate := a.snapshot.Select(func(sn *api.Snapshot) string {
+		if !sn.Status.GetTrafficAvailable() {
+			return "…"
+		}
+		return model.FormatBytes(uint64(max(0, sn.Status.GetDownlink()))) + "/s"
+	})
+	uplinkTotal := a.snapshot.Select(func(sn *api.Snapshot) string {
+		if !sn.Status.GetTrafficAvailable() {
+			return "…"
+		}
+		return model.FormatBytes(uint64(max(0, sn.Status.GetUplinkTotal())))
+	})
+	downlinkTotal := a.snapshot.Select(func(sn *api.Snapshot) string {
+		if !sn.Status.GetTrafficAvailable() {
+			return "…"
+		}
+		return model.FormatBytes(uint64(max(0, sn.Status.GetDownlinkTotal())))
+	})
+	memoryText := a.snapshot.Select(func(sn *api.Snapshot) string {
+		return model.FormatMemory(sn.Status.GetMemory())
+	})
+	goroutinesText := a.snapshot.Select(func(sn *api.Snapshot) string {
+		return fmt.Sprint(sn.Status.GetGoroutines())
+	})
+	connsInText := a.snapshot.Select(func(sn *api.Snapshot) string {
+		return fmt.Sprint(sn.Status.GetConnectionsIn())
+	})
+	connsOutText := a.snapshot.Select(func(sn *api.Snapshot) string {
+		return fmt.Sprint(sn.Status.GetConnectionsOut())
+	})
+	modesKey := a.snapshot.Select(func(sn *api.Snapshot) string {
+		return strings.Join(sn.Modes, "\x00")
+	})
+	hasModes := a.snapshot.Select(func(sn *api.Snapshot) bool {
+		return len(sn.Modes) > 1
+	})
+	currentMode := a.snapshot.Field(func(sn *api.Snapshot) *string { return &sn.CurrentMode })
+
+	ui.Watch(func() bool {
+		return startedAt.Get() > 0
+	}, func(running, _ bool) {
+		if running {
+			armTick()
+		} else if cancelTick != nil {
+			cancelTick()
+			cancelTick = nil
+		}
+	})
+	ui.OnCleanup(func() {
+		if cancelTick != nil {
+			cancelTick()
+		}
+	})
+
+	serversCount := a.settings.Select(func(s *storage.Settings) int { return len(s.Servers) })
+	cardsField := a.settings.Field(func(s *storage.Settings) *[]string { return &s.Cards })
+	disabledCardsField := a.settings.Field(func(s *storage.Settings) *[]string { return &s.DisabledCards })
+
+	ui.Show(func() bool {
+		a.coreRev.Get()
+		return (serversCount.Get() == 0 && len(a.profiles) == 0) || !a.connected.Get()
+	}, func() {
+		a.overviewProfile()
+	}, func() {
+		ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+			ui.Column().Style(style.Gap(18), style.Width(style.Fill)).Children(func() {
+				ui.Row().Style(style.Gap(12), style.Wrap(true), style.Align(style.Center)).Children(func() {
+					a.pillDyn(func() string {
+						switch serviceStatus.Get() {
+						case daemon.ServiceStatus_STARTING:
+							return locales.In(a.language()).ServiceStarting()
+						case daemon.ServiceStatus_STARTED:
+							return locales.In(a.language()).ServiceIsRunning()
+						case daemon.ServiceStatus_STOPPING:
+							return locales.In(a.language()).ServiceStopping()
+						case daemon.ServiceStatus_FATAL:
+							return locales.In(a.language()).ServiceFailedToStart()
+						default:
+							return locales.In(a.language()).ServiceNotStarted()
+						}
+					}, func() style.Color {
+						return a.statusColor(phase.Get())
+					})
+					ui.Show(func() bool {
+						return startedAt.Get() > 0
+					}, func() {
+						a.labelDyn(func() string {
+							uptimeTick.Get()
+							s := startedAt.Get()
+							if s <= 0 {
+								return ""
 							}
-							text := "…"
-							sub := "…"
-							if s.GetTrafficAvailable() {
-								text = model.FormatBytes(uint64(max(0, value))) + "/s"
-								sub = model.FormatBytes(uint64(max(0, total)))
+							return locales.In(a.language()).Uptime() + " " + model.FormatDuration(time.Since(time.UnixMilli(s)))
+						})
+					})
+					ui.Spacer()
+					a.labelDyn(version.Get)
+				})
+
+				ui.Row().Key("overview-cards").Style(style.Wrap(true), style.Align(style.Stretch), style.Gap(16), style.Width(style.Fill)).Children(func() {
+					ui.Dynamic(func() {
+						order := cardsField.Get()
+						disabled := disabledCardsField.Get()
+						if len(order) == 0 {
+							order = cardIDs
+						}
+						for _, id := range order {
+							id := id
+							if !includes(cardIDs, id) || includes(disabled, id) {
+								continue
 							}
-							ui.Text(c, text).Font("monospace").FontSize(25).FontWeight(500)
-							a.label(c, sub).Font("monospace")
-							a.sparkline(c, history)
-						case "status":
-							a.line(c, locales.In(a.language()).Memory(), model.FormatMemory(s.GetMemory()))
-							a.line(c, "Goroutines", fmt.Sprint(s.GetGoroutines()))
-						case "connections":
-							a.line(c, locales.In(a.language()).Inbound(), fmt.Sprint(s.GetConnectionsIn()))
-							a.line(c, locales.In(a.language()).Outbound(), fmt.Sprint(s.GetConnectionsOut()))
-						case "mode":
-							modes := a.snapshot.Modes
-							selected := 0
-							for i, mode := range modes {
-								if mode == a.snapshot.CurrentMode {
-									selected = i
-									break
+							renderCard := func() {
+								card := a.card(a.cardTitle(id), func() {
+									switch id {
+									case "upload":
+										ui.Text(uplinkRate.Get).Style(style.Font("monospace"), style.FontSize(25), style.FontWeight(500))
+										a.labelDyn(uplinkTotal.Get).Style(style.Font("monospace"))
+										a.sparkline(uploadHist)
+									case "download":
+										ui.Text(downlinkRate.Get).Style(style.Font("monospace"), style.FontSize(25), style.FontWeight(500))
+										a.labelDyn(downlinkTotal.Get).Style(style.Font("monospace"))
+										a.sparkline(downloadHist)
+									case "status":
+										a.lineDyn(locales.In(a.language()).Memory(), memoryText.Get)
+										a.lineDyn("Goroutines", goroutinesText.Get)
+									case "connections":
+										a.lineDyn(locales.In(a.language()).Inbound(), connsInText.Get)
+										a.lineDyn(locales.In(a.language()).Outbound(), connsOutText.Get)
+									case "mode":
+										ui.DynamicOn(modesKey.Get, func(_ string) {
+											modes := append([]string(nil), a.snapshot.Peek().Modes...)
+											if len(modes) > 1 && len(modes) <= 3 {
+												indexOf := func(current string) int {
+													for i, mode := range modes {
+														if mode == current {
+															return i
+														}
+													}
+													return 0
+												}
+												selected := ui.NewSignal(indexOf(currentMode.Peek()))
+												ui.Watch(func() int {
+													return indexOf(currentMode.Get())
+												}, func(v, _ int) { selected.Set(v) })
+												ui.Segmented(selected, modes...).FillEqually().Key("mode-segmented").Style(style.Width(style.Fill)).Label(locales.In(a.language()).ClashMode()).OnChange(func() {
+													idx := selected.Peek()
+													if idx >= 0 && idx < len(modes) {
+														next := modes[idx]
+														a.rpc("mode", func(ctx context.Context, client *api.Client) error { return client.SetClashMode(ctx, next) })
+													}
+												})
+											} else if len(modes) > 3 {
+												mode := ui.NewSignal(currentMode.Peek())
+												ui.Watch(currentMode.Get, func(v, _ string) { mode.Set(v) })
+												ui.Select(mode, modes).Key("mode-select").Style(style.Width(style.Fill)).Label(locales.In(a.language()).ClashMode()).OnChange(func() {
+													next := mode.Peek()
+													a.rpc("mode", func(ctx context.Context, client *api.Client) error { return client.SetClashMode(ctx, next) })
+												})
+											}
+										})
+									}
+								})
+								basis := style.Basis(overviewCardWidth)
+								if id == "mode" {
+									basis = style.Basis(style.Percent(100))
 								}
+								card.Key("card-"+id).Label(locales.In(a.language()).DashboardCard()+": "+a.cardTitle(id)).Style(basis, style.Grow(1), style.MinWidth(0))
 							}
-							if len(modes) > 1 && len(modes) <= 3 {
-								if ui.Segmented(c.Key("mode-segmented"), &selected, modes...).FillWidth().FillEqually().Label(locales.In(a.language()).ClashMode()).Changed() {
-									next := modes[selected]
-									a.rpc("mode", func(ctx context.Context, client *api.Client) error { return client.SetClashMode(ctx, next) })
-								}
-							} else if len(modes) > 3 {
-								mode := a.snapshot.CurrentMode
-								if ui.Select(c.Key("mode-select"), &mode, modes).FillWidth().Label(locales.In(a.language()).ClashMode()).Changed() {
-									next := mode
-									a.rpc("mode", func(ctx context.Context, client *api.Client) error { return client.SetClashMode(ctx, next) })
-								}
+							if id == "mode" {
+								ui.Show(hasModes.Get, renderCard)
+							} else {
+								renderCard()
 							}
 						}
 					})
-					card.Label(locales.In(a.language()).DashboardCard() + ": " + a.cardTitle(id)).Basis(overviewCardWidth).Grow(1).MinWidth(0)
-					if id == "mode" {
-						card.BasisPercent(100)
-					}
-				}
+				})
+
+				a.overviewProfile()
+				a.unsupported("status")
+				a.unsupported("clashMode")
 			})
-			a.overviewProfile(c)
-			a.unsupported(c, "status")
-			a.unsupported(c, "clashMode")
-		})
-	})
-}
-func (a *App) overviewProfile(c *ui.Context) {
-	if a.settings.ActiveID != localID && a.settings.ActiveID != "" {
-		return
-	}
-	a.card(c, locales.In(a.language()).Profiles(), func() {
-		if len(a.profiles) == 0 {
-			a.label(c, locales.In(a.language()).NoProfilesYetCreateImportOrAddARemoteProfile())
-		}
-		for _, profile := range a.profiles {
-			a.profileRow(c, profile)
-		}
-		ui.Row(c).FillWidth().Gap(10).Wrap().Children(func() {
-			transitionedButton(c, locales.In(a.language()).NewProfile()).OnClick(func() {
-				a.profileID = ""
-				a.profileType = "local"
-				a.profileName = locales.In(a.language()).NewProfile()
-				a.profileRemoteURL = ""
-				a.profileContent = core.DefaultConfig()
-				a.profileDirty = false
-				a.profileEditor = true
-			})
-			transitionedButton(c, locales.In(a.language()).Remote()).OnClick(func() { a.newRemoteProfile("", "") })
-			transitionedButton(c, locales.In(a.language()).ImportFromFile()).OnClick(a.importProfile)
 		})
 	})
 }
 
-func (a *App) cardManager(c *ui.Context) {
-	ui.DialogBase(c, &a.cardDialog, func(back, panel ui.Element) {
-		animateDialog(back, panel)
-		back.Background(ui.RGBA(0, 0, 0, .32))
-		panel.Width(480).MaxWidthPercent(94).Padding(24).Radius(20).Background(a.palette.card).Gap(14)
-		ui.Text(c, locales.In(a.language()).DashboardItems()).FontSize(20).Bold()
-		order := a.settings.Cards
-		if len(order) == 0 {
-			order = append([]string(nil), cardIDs...)
-		}
-		for i, id := range order {
-			i, id := i, id
-			if !includes(cardIDs, id) {
-				continue
-			}
-			ui.Row(c.Key(id)).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, a.cardTitle(id)).Grow(1)
-				a.iconButton(c, "up-"+id, "↑", "↑", func() {
-					if i > 0 {
-						next := append([]string(nil), order...)
-						next[i-1], next[i] = next[i], next[i-1]
-						a.settings.Cards = next
-						a.saveSettings()
-					}
-				})
-				a.iconButton(c, "down-"+id, "↓", "↓", func() {
-					if i < len(order)-1 {
-						next := append([]string(nil), order...)
-						next[i+1], next[i] = next[i], next[i+1]
-						a.settings.Cards = next
-						a.saveSettings()
-					}
-				})
-				on := !includes(a.settings.DisabledCards, id)
-				if ui.Switch(c.Key("enabled-"+id), &on).Label(a.cardTitle(id)).Changed() {
-					if on {
-						a.settings.DisabledCards = remove(a.settings.DisabledCards, id)
-					} else {
-						a.settings.DisabledCards = append(a.settings.DisabledCards, id)
-					}
-					a.saveSettings()
+func (a *App) overviewProfile() {
+	activeIDField := a.settings.Field(func(s *storage.Settings) *string { return &s.ActiveID })
+	ui.Show(func() bool {
+		id := activeIDField.Get()
+		return id == localID || id == ""
+	}, func() {
+		a.card(locales.In(a.language()).Profiles(), func() {
+			ui.Dynamic(func() {
+				a.coreRev.Get()
+				if len(a.profiles) == 0 {
+					a.label(locales.In(a.language()).NoProfilesYetCreateImportOrAddARemoteProfile())
+				}
+				for _, profile := range a.profiles {
+					a.profileRow(profile)
 				}
 			})
-		}
-		ui.Row(c).Gap(10).FillWidth().Children(func() {
-			transitionedButton(c, locales.In(a.language()).Reset()).OnClick(func() {
-				a.settings.Cards = append([]string(nil), cardIDs...)
-				a.settings.DisabledCards = nil
+			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Wrap(true)).Children(func() {
+				transitionedButton(locales.In(a.language()).NewProfile()).OnClick(func() {
+					a.profileID = ""
+					a.profileType = "local"
+					a.profileName.Set(locales.In(a.language()).NewProfile())
+					a.profileRemoteURL.Set("")
+					a.profileContent.Set(core.DefaultConfig())
+					a.profileDirty = false
+					a.touchCore()
+					a.profileEditor.Set(true)
+				})
+				transitionedButton(locales.In(a.language()).Remote()).OnClick(func() { a.newRemoteProfile("", "") })
+				transitionedButton(locales.In(a.language()).ImportFromFile()).OnClick(a.importProfile)
+			})
+		})
+	})
+}
+
+func (a *App) cardManager() {
+	ui.DialogBase(a.cardDialog, func(back, panel ui.Element) {
+		animateDialog(back, panel)
+		back.Style(dialogBackdropStyle)
+		panel.Style(
+			style.Width(480),
+			style.MaxWidth(style.Percent(94)),
+			style.Padding(24),
+			style.Radius(20),
+			style.Background(colorCard),
+			style.Gap(14),
+		)
+		ui.Text(locales.In(a.language()).DashboardItems()).Style(style.FontSize(20), style.FontWeight(style.Bold))
+		cardsField := a.settings.Field(func(s *storage.Settings) *[]string { return &s.Cards })
+		disabledCardsField := a.settings.Field(func(s *storage.Settings) *[]string { return &s.DisabledCards })
+		ui.Dynamic(func() {
+			order := cardsField.Get()
+			disabled := disabledCardsField.Get()
+			if len(order) == 0 {
+				order = append([]string(nil), cardIDs...)
+			}
+			for i, id := range order {
+				i, id := i, id
+				if !includes(cardIDs, id) {
+					continue
+				}
+				ui.Row().Key(id).Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+					ui.Text(a.cardTitle(id)).Style(style.Grow(1))
+					a.iconButton("up-"+id, "↑", "↑", func() {
+						if i > 0 {
+							next := append([]string(nil), order...)
+							next[i-1], next[i] = next[i], next[i-1]
+							a.settings.Update(func(s *storage.Settings) { s.Cards = next })
+							a.saveSettings()
+						}
+					})
+					a.iconButton("down-"+id, "↓", "↓", func() {
+						if i < len(order)-1 {
+							next := append([]string(nil), order...)
+							next[i+1], next[i] = next[i], next[i+1]
+							a.settings.Update(func(s *storage.Settings) { s.Cards = next })
+							a.saveSettings()
+						}
+					})
+					on := ui.NewSignal(!includes(disabled, id))
+					ui.Switch(on, "").Key("enabled-" + id).Label(a.cardTitle(id)).OnChange(func() {
+						enabled := on.Peek()
+						a.settings.Update(func(s *storage.Settings) {
+							if enabled {
+								s.DisabledCards = remove(s.DisabledCards, id)
+							} else {
+								s.DisabledCards = append(append([]string(nil), s.DisabledCards...), id)
+							}
+						})
+						a.saveSettings()
+					})
+				})
+			}
+		})
+		ui.Row().Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
+			transitionedButton(locales.In(a.language()).Reset()).OnClick(func() {
+				a.settings.Update(func(s *storage.Settings) {
+					s.Cards = append([]string(nil), cardIDs...)
+					s.DisabledCards = nil
+				})
 				a.saveSettings()
 			})
-			ui.Spacer(c)
-			transitionedPrimaryButton(c, locales.In(a.language()).Done()).OnClick(func() { a.cardDialog = false })
+			ui.Spacer()
+			transitionedPrimaryButton(locales.In(a.language()).Done()).OnClick(func() { a.cardDialog.Set(false) })
 		})
 	})
 }
