@@ -18,6 +18,7 @@ import (
 	"github.com/xmdhs/boxpilot/internal/model"
 	"github.com/xmdhs/boxpilot/internal/storage"
 	"github.com/xmdhs/boxpilot/locales"
+	"google.golang.org/protobuf/proto"
 )
 
 const localID = "managed-local"
@@ -53,6 +54,8 @@ type App struct {
 	page                         *ui.Signal[string]
 	compactMenu                  *ui.Signal[bool]
 	client                       *api.Client
+	activeServer                 *api.Server
+	traySuspended                bool
 	connectionCancel             context.CancelFunc
 	connectionContext            context.Context
 	generation                   uint64
@@ -232,28 +235,18 @@ func (a *App) Open(loadErr error) {
 				}
 			}
 		},
-		Groups: func() []desktop.MenuGroup {
-			snap := a.snapshot.Peek()
-			if a.client == nil || snap.Phase != "active" {
-				return nil
-			}
-			groups := make([]desktop.MenuGroup, 0, len(snap.Groups))
-			for _, g := range snap.Groups {
-				group := desktop.MenuGroup{Tag: g.GetTag(), Selected: g.GetSelected(), Selectable: g.GetSelectable()}
-				for _, item := range g.GetItems() {
-					group.Items = append(group.Items, desktop.MenuOutbound{Tag: item.GetTag(), Delay: item.GetUrlTestDelay(), Selected: item.GetTag() == g.GetSelected()})
-				}
-				groups = append(groups, group)
-			}
-			return groups
-		},
+		Groups: a.trayGroups,
 		SelectOutbound: func(group, outbound string) {
-			a.rpc("tray-select-"+group, func(ctx context.Context, client *api.Client) error {
+			a.trayRPC("tray-select-"+group, func(ctx context.Context, client *api.Client) error {
 				return client.SelectOutbound(ctx, group, outbound)
+			}, func() {
+				a.updateCachedGroupSelection(group, outbound)
 			})
 		},
 		URLTest: func(tag string) {
-			a.rpc("tray-test-"+tag, func(ctx context.Context, client *api.Client) error { return client.URLTest(ctx, tag) })
+			a.trayRPC("tray-test-"+tag, func(ctx context.Context, client *api.Client) error {
+				return client.URLTest(ctx, tag)
+			}, nil)
 		},
 	})
 	a.applyAppearance()
@@ -294,8 +287,13 @@ func (a *App) replaceCoreController() {
 				a.desktop.RefreshMenu()
 			}
 			activeID := a.settings.Peek().ActiveID
-			if s.Phase == "running" && activeID == localID && (a.client == nil || a.snapshot.Peek().Phase == "error") {
-				a.connect(api.Server{ID: localID, Name: "This Computer", URL: s.URL, Secret: s.Secret})
+			if s.Phase == "running" && activeID == localID {
+				srv := api.Server{ID: localID, Name: "This Computer", URL: s.URL, Secret: s.Secret}
+				if a.traySuspended {
+					a.activeServer = &srv
+				} else if a.client == nil || a.snapshot.Peek().Phase == "error" {
+					a.connect(srv)
+				}
 			}
 			if s.Phase == "stopped" || s.Phase == "error" {
 				if activeID == localID {
@@ -329,6 +327,7 @@ func (a *App) ensureWindow() {
 	}
 	a.coreState = a.manager.State()
 	a.touchCore()
+	a.resumeConnectionFromTray()
 }
 
 func (a *App) destroyWindowForTray() {
@@ -337,6 +336,7 @@ func (a *App) destroyWindowForTray() {
 	if win != nil && !win.IsDestroyed() {
 		win.Destroy()
 	}
+	a.suspendConnectionForTray()
 }
 
 func (a *App) post(fn func()) {
@@ -431,16 +431,160 @@ func (a *App) rpcWithCallbacks(key string, fn func(context.Context, *api.Client)
 	})
 }
 
+func (a *App) trayGroups() []desktop.MenuGroup {
+	snap := a.snapshot.Peek()
+	if (a.client == nil && a.activeServer == nil) || snap.Phase != "active" {
+		return nil
+	}
+	groups := make([]desktop.MenuGroup, 0, len(snap.Groups))
+	for _, g := range snap.Groups {
+		group := desktop.MenuGroup{Tag: g.GetTag(), Selected: g.GetSelected(), Selectable: g.GetSelectable()}
+		for _, item := range g.GetItems() {
+			group.Items = append(group.Items, desktop.MenuOutbound{Tag: item.GetTag(), Delay: item.GetUrlTestDelay(), Selected: item.GetTag() == g.GetSelected()})
+		}
+		groups = append(groups, group)
+	}
+	return groups
+}
+
+func (a *App) updateCachedGroupSelection(groupTag, outbound string) {
+	a.snapshot.Update(func(s *api.Snapshot) {
+		if len(s.Groups) == 0 {
+			return
+		}
+		next := make([]*daemon.Group, len(s.Groups))
+		changed := false
+		for i, g := range s.Groups {
+			if g.GetTag() == groupTag && g.GetSelected() != outbound {
+				cloned := proto.Clone(g).(*daemon.Group)
+				cloned.Selected = outbound
+				next[i] = cloned
+				changed = true
+			} else {
+				next[i] = g
+			}
+		}
+		if changed {
+			s.Groups = next
+		}
+	})
+	if a.desktop != nil {
+		a.desktop.RefreshMenu()
+	}
+}
+
+func (a *App) trayRPC(key string, fn func(context.Context, *api.Client) error, done func()) {
+	if a.client != nil {
+		a.rpcWithCallbacks(key, fn, done, nil)
+		return
+	}
+	if a.activeServer == nil {
+		a.fail(errors.New(locales.In(a.language()).Connect()))
+		return
+	}
+	srv := *a.activeServer
+	lang := a.language()
+	generation := a.generation
+	a.doWithError(key, func(ctx context.Context) error {
+		c, err := api.New(srv, lang)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		err = fn(ctx, c)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}, func() {
+		if generation == a.generation && done != nil {
+			done()
+		}
+	}, func(err error) {
+		if generation == a.generation {
+			a.fail(err)
+		}
+	})
+}
+
+func (a *App) suspendConnectionForTray() {
+	a.traySuspended = true
+	if a.connectionCancel == nil && a.client == nil {
+		return
+	}
+	a.generation++
+	if a.connectionCancel != nil {
+		a.connectionCancel()
+		a.connectionCancel = nil
+	}
+	a.connectionContext = nil
+	if a.client != nil {
+		a.client.Close()
+		a.client = nil
+	}
+	if cancel := a.jobs["tool"]; cancel != nil {
+		cancel()
+	}
+	// 保留 activeServer 与 Phase/Groups 缓存供托盘菜单直接秒开，释放高频大块缓冲。
+	a.snapshot.Update(func(s *api.Snapshot) {
+		s.Connections = nil
+		s.Logs = nil
+		s.UploadHistory = nil
+		s.DownloadHistory = nil
+	})
+	a.detailID.Set("")
+	a.frozenLogs = nil
+	a.logsPaused.Set(false)
+}
+
+func (a *App) resumeConnectionFromTray() {
+	if !a.traySuspended {
+		return
+	}
+	a.traySuspended = false
+	if a.activeServer != nil && a.client == nil {
+		srv := *a.activeServer
+		a.connect(srv)
+	}
+}
+
+func trayMenuChanged(prev, next api.Snapshot) bool {
+	if prev.Phase != next.Phase || len(prev.Groups) != len(next.Groups) {
+		return true
+	}
+	for i, g := range prev.Groups {
+		ng := next.Groups[i]
+		if g.GetTag() != ng.GetTag() || g.GetSelected() != ng.GetSelected() || g.GetSelectable() != ng.GetSelectable() {
+			return true
+		}
+		items, nitems := g.GetItems(), ng.GetItems()
+		if len(items) != len(nitems) {
+			return true
+		}
+		for j, item := range items {
+			nitem := nitems[j]
+			if item.GetTag() != nitem.GetTag() || item.GetUrlTestDelay() != nitem.GetUrlTestDelay() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (a *App) disconnect() {
 	a.generation++
 	if a.connectionCancel != nil {
 		a.connectionCancel()
 		a.connectionCancel = nil
 	}
+	a.connectionContext = nil
 	if a.client != nil {
 		a.client.Close()
 		a.client = nil
 	}
+	a.activeServer = nil
 	if cancel := a.jobs["tool"]; cancel != nil {
 		cancel()
 	}
@@ -455,17 +599,27 @@ func (a *App) disconnect() {
 	a.stun = nil
 	a.toolError = ""
 	a.touchTools()
+	if a.desktop != nil {
+		a.desktop.RefreshMenu()
+	}
 }
 
 func (a *App) connect(server api.Server) {
 	a.disconnect()
+	srv := server
+	a.activeServer = &srv
+	a.connected.Set(true)
+	if a.traySuspended {
+		return
+	}
 	c, err := api.New(server, a.language())
 	if err != nil {
+		a.activeServer = nil
+		a.connected.Set(false)
 		a.fail(err)
 		return
 	}
 	a.client = c
-	a.connected.Set(true)
 	a.snapshot.Update(func(s *api.Snapshot) { s.Phase = "connecting" })
 	ctx, cancel := context.WithCancel(a.life)
 	a.connectionCancel = cancel
@@ -477,9 +631,10 @@ func (a *App) connect(server api.Server) {
 		c.Run(ctx, func(s api.Snapshot) {
 			a.post(func() {
 				if generation == a.generation {
+					prev := a.snapshot.Peek()
 					a.confirmGroupExpansion(s.Groups)
 					a.snapshot.Set(s)
-					if a.desktop != nil {
+					if a.desktop != nil && trayMenuChanged(prev, s) {
 						a.desktop.RefreshMenu()
 					}
 				}
