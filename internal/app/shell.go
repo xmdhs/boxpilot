@@ -259,22 +259,30 @@ func (a *App) toolbar(compact *ui.Memo[bool], compactMenu, cardDialog *ui.Signal
 			a.serverPicker(false)
 		})
 		activeIDField := a.settings.Field(func(s *storage.Settings) *string { return &s.ActiveID })
-		ui.Dynamic(func() {
+		actionKind := ui.NewMemo(func() string {
 			activeID := activeIDField.Get()
-			a.core.rev.Get()
 			if activeID == localID || activeID == "" {
+				a.core.rev.Get()
 				if a.core.state.Phase == "running" {
-					transitionedButton(locales.In(a.language()).Stop()).Disabled(func() bool {
-						a.busyRev.Get()
-						return a.busy["core-start"] || a.busy["core-stop"] || a.closing.Get()
-					}).OnClick(a.toggleCore)
-				} else {
-					transitionedPrimaryButton(locales.In(a.language()).Start()).Disabled(func() bool {
-						a.busyRev.Get()
-						return a.busy["core-start"] || a.busy["core-stop"] || a.closing.Get()
-					}).OnClick(a.toggleCore)
+					return "stop"
 				}
-			} else {
+				return "start"
+			}
+			return "retry"
+		})
+		ui.DynamicOn(actionKind.Get, func(kind string) {
+			switch kind {
+			case "stop":
+				transitionedButton(locales.In(a.language()).Stop()).Disabled(func() bool {
+					a.busyRev.Get()
+					return a.busy["core-start"] || a.busy["core-stop"] || a.closing.Get()
+				}).OnClick(a.toggleCore)
+			case "start":
+				transitionedPrimaryButton(locales.In(a.language()).Start()).Disabled(func() bool {
+					a.busyRev.Get()
+					return a.busy["core-start"] || a.busy["core-stop"] || a.closing.Get()
+				}).OnClick(a.toggleCore)
+			default:
 				a.iconButton("reconnect", locales.In(a.language()).Retry(), "↻", func() { a.activate(a.settings.Peek().ActiveID) })
 			}
 		})

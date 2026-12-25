@@ -14,11 +14,25 @@ import (
 )
 
 func (a *App) tools() {
+	modeIndex := ui.NewSignal(0)
+	if a.toolState.mode.Peek() == "stun" {
+		modeIndex.Set(1)
+	}
+	ui.Watch(func() int {
+		if a.toolState.mode.Get() == "stun" {
+			return 1
+		}
+		return 0
+	}, func(v, _ int) { modeIndex.Set(v) })
+
 	pageHeader(func() {
 		a.pageTitle(locales.In(a.language()).Tools(), nil)
-		ui.Row().Style(s.Gap(10)).Children(func() {
-			transitionedButton(locales.In(a.language()).NetworkQuality()).OnClick(func() { a.toolState.mode.Set("quality") })
-			transitionedButton(locales.In(a.language()).StunTest()).OnClick(func() { a.toolState.mode.Set("stun") })
+		ui.Segmented(modeIndex, locales.In(a.language()).NetworkQuality(), locales.In(a.language()).StunTest()).Key("tool-mode").Label(locales.In(a.language()).Tools()).OnChange(func() {
+			if modeIndex.Peek() == 1 {
+				a.toolState.mode.Set("stun")
+			} else {
+				a.toolState.mode.Set("quality")
+			}
 		})
 	})
 
@@ -146,22 +160,34 @@ func (a *App) tools() {
 			a.toolState.rev.Get()
 			return a.toolState.mode.Get() == "quality" && a.toolState.quality != nil
 		}, func() {
-			a.card(locales.In(a.language()).Results(), func() {
-				ui.Dynamic(func() {
+			qualityField := func(fn func(*daemon.NetworkQualityTestProgress) string) *ui.Memo[string] {
+				return ui.NewMemo(func() string {
 					a.toolState.rev.Get()
-					p := a.toolState.quality
-					if p == nil {
-						return
+					if p := a.toolState.quality; p != nil {
+						return fn(p)
 					}
-					a.line(locales.In(a.language()).IdleLatency(), fmt.Sprintf("%d ms", p.GetIdleLatencyMs()))
-					a.line(locales.In(a.language()).Download(), humanRate(p.GetDownloadCapacity()))
-					a.line(locales.In(a.language()).Upload(), humanRate(p.GetUploadCapacity()))
-					a.line(locales.In(a.language()).DownloadRPM(), fmt.Sprint(p.GetDownloadRPM()))
-					a.line(locales.In(a.language()).UploadRPM(), fmt.Sprint(p.GetUploadRPM()))
-					a.line(locales.In(a.language()).Elapsed(), fmt.Sprintf("%.1f s", float64(p.GetElapsedMs())/1000))
-					if p.GetError() != "" {
-						ui.Text(p.GetError()).Style(s.TextColor(s.Palette.Danger))
-					}
+					return ""
+				})
+			}
+			idleLatency := qualityField(func(p *daemon.NetworkQualityTestProgress) string { return fmt.Sprintf("%d ms", p.GetIdleLatencyMs()) })
+			downloadCap := qualityField(func(p *daemon.NetworkQualityTestProgress) string { return humanRate(p.GetDownloadCapacity()) })
+			uploadCap := qualityField(func(p *daemon.NetworkQualityTestProgress) string { return humanRate(p.GetUploadCapacity()) })
+			downloadRPM := qualityField(func(p *daemon.NetworkQualityTestProgress) string { return fmt.Sprint(p.GetDownloadRPM()) })
+			uploadRPM := qualityField(func(p *daemon.NetworkQualityTestProgress) string { return fmt.Sprint(p.GetUploadRPM()) })
+			elapsed := qualityField(func(p *daemon.NetworkQualityTestProgress) string {
+				return fmt.Sprintf("%.1f s", float64(p.GetElapsedMs())/1000)
+			})
+			qualityErr := qualityField(func(p *daemon.NetworkQualityTestProgress) string { return p.GetError() })
+
+			a.card(locales.In(a.language()).Results(), func() {
+				a.lineDyn(locales.In(a.language()).IdleLatency(), idleLatency.Get)
+				a.lineDyn(locales.In(a.language()).Download(), downloadCap.Get)
+				a.lineDyn(locales.In(a.language()).Upload(), uploadCap.Get)
+				a.lineDyn(locales.In(a.language()).DownloadRPM(), downloadRPM.Get)
+				a.lineDyn(locales.In(a.language()).UploadRPM(), uploadRPM.Get)
+				a.lineDyn(locales.In(a.language()).Elapsed(), elapsed.Get)
+				ui.Show(func() bool { return qualityErr.Get() != "" }, func() {
+					ui.Text(qualityErr.Get).Style(s.TextColor(s.Palette.Danger)).Selectable()
 				})
 			})
 		})
@@ -170,23 +196,35 @@ func (a *App) tools() {
 			a.toolState.rev.Get()
 			return a.toolState.mode.Get() == "stun" && a.toolState.stun != nil
 		}, func() {
-			a.card(locales.In(a.language()).Results(), func() {
-				ui.Dynamic(func() {
+			stunField := func(fn func(*daemon.STUNTestProgress) string) *ui.Memo[string] {
+				return ui.NewMemo(func() string {
 					a.toolState.rev.Get()
-					p := a.toolState.stun
-					if p == nil {
-						return
+					if p := a.toolState.stun; p != nil {
+						return fn(p)
 					}
-					a.line(locales.In(a.language()).ExternalAddress(), p.GetExternalAddr())
-					a.line(locales.In(a.language()).Latency(), fmt.Sprintf("%d ms", p.GetLatencyMs()))
-					a.line(locales.In(a.language()).NatMapping(), natName(p.GetNatMapping()))
-					a.line(locales.In(a.language()).NatFiltering(), natFilter(p.GetNatFiltering()))
-					if !p.GetNatTypeSupported() {
-						a.line(locales.In(a.language()).NatTypeDetection(), locales.In(a.language()).NotSupportedByServer())
-					}
-					if p.GetError() != "" {
-						ui.Text(p.GetError()).Style(s.TextColor(s.Palette.Danger))
-					}
+					return ""
+				})
+			}
+			extAddr := stunField(func(p *daemon.STUNTestProgress) string { return p.GetExternalAddr() })
+			latency := stunField(func(p *daemon.STUNTestProgress) string { return fmt.Sprintf("%d ms", p.GetLatencyMs()) })
+			natMap := stunField(func(p *daemon.STUNTestProgress) string { return natName(p.GetNatMapping()) })
+			natFilt := stunField(func(p *daemon.STUNTestProgress) string { return natFilter(p.GetNatFiltering()) })
+			natUnsupported := stunField(func(p *daemon.STUNTestProgress) string {
+				if !p.GetNatTypeSupported() {
+					return locales.In(a.language()).NotSupportedByServer()
+				}
+				return ""
+			})
+			stunErr := stunField(func(p *daemon.STUNTestProgress) string { return p.GetError() })
+
+			a.card(locales.In(a.language()).Results(), func() {
+				a.lineDyn(locales.In(a.language()).ExternalAddress(), extAddr.Get)
+				a.lineDyn(locales.In(a.language()).Latency(), latency.Get)
+				a.lineDyn(locales.In(a.language()).NatMapping(), natMap.Get)
+				a.lineDyn(locales.In(a.language()).NatFiltering(), natFilt.Get)
+				a.lineDyn(locales.In(a.language()).NatTypeDetection(), natUnsupported.Get)
+				ui.Show(func() bool { return stunErr.Get() != "" }, func() {
+					ui.Text(stunErr.Get).Style(s.TextColor(s.Palette.Danger)).Selectable()
 				})
 			})
 		})

@@ -220,7 +220,10 @@ func (a *App) groups() {
 									s.Radius(3),
 									s.Background(func() s.Color { return a.delayColor(delay.Get()) }),
 								).Tooltip(func() string {
-									return fmt.Sprintf("%s · %d ms", itemTag, delay.Get())
+									if d := delay.Get(); d > 0 {
+										return fmt.Sprintf("%s · %d ms", itemTag, d)
+									}
+									return itemTag
 								}).DrawOver(func(p *ui.Painter, r ui.Rect) {
 									if selectedTag.Peek() == itemTag {
 										p.Fill(ui.Rect{X: r.X + 4, Y: r.Y + 4, W: 3, H: 3}, s.Hex("#ffffff"), 2)

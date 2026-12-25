@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -254,15 +255,27 @@ func (a *App) overviewProfile() {
 		id := activeIDField.Get()
 		return id == localID || id == ""
 	}, func() {
+		profilesMemo := ui.NewMemoFunc(func() []core.Profile {
+			a.core.rev.Get()
+			return slices.Clone(a.core.profiles)
+		}, func(a, b []core.Profile) bool {
+			return slices.EqualFunc(a, b, func(x, y core.Profile) bool {
+				return x.ID == y.ID &&
+					x.Name == y.Name &&
+					x.Path == y.Path &&
+					x.Type == y.Type &&
+					x.RemoteURL == y.RemoteURL &&
+					x.AutoUpdate == y.AutoUpdate &&
+					x.AutoUpdateInterval == y.AutoUpdateInterval &&
+					x.LastUpdated.Equal(y.LastUpdated)
+			})
+		})
 		a.card(locales.In(a.language()).Profiles(), func() {
-			ui.Dynamic(func() {
-				a.core.rev.Get()
-				if len(a.core.profiles) == 0 {
-					a.label(locales.In(a.language()).NoProfilesYetCreateImportOrAddARemoteProfile())
-				}
-				for _, profile := range a.core.profiles {
-					a.profileRow(profile)
-				}
+			ui.Show(func() bool { return len(profilesMemo.Get()) == 0 }, func() {
+				a.label(locales.In(a.language()).NoProfilesYetCreateImportOrAddARemoteProfile())
+			})
+			ui.For(profilesMemo, func(p core.Profile) string { return p.ID }, func(profile core.Profile) {
+				a.profileRow(profile)
 			})
 			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Wrap(true)).Children(func() {
 				transitionedButton(locales.In(a.language()).NewProfile()).OnClick(func() {
@@ -293,49 +306,60 @@ func (a *App) cardManager(open *ui.Signal[bool]) {
 		ui.Text(locales.In(a.language()).DashboardItems()).Style(style.FontSize(20), style.FontWeight(style.Bold))
 		cardsField := a.settings.Field(func(s *storage.Settings) *[]string { return &s.Cards })
 		disabledCardsField := a.settings.Field(func(s *storage.Settings) *[]string { return &s.DisabledCards })
-		ui.Dynamic(func() {
-			order := cardsField.Get()
-			disabled := disabledCardsField.Get()
-			if len(order) == 0 {
-				order = append([]string(nil), cardIDs...)
+		orderMemo := ui.NewMemoFunc(func() []string {
+			raw := cardsField.Get()
+			if len(raw) == 0 {
+				raw = cardIDs
 			}
-			for i, id := range order {
-				i, id := i, id
-				if !includes(cardIDs, id) {
-					continue
+			out := make([]string, 0, len(raw))
+			for _, id := range raw {
+				if includes(cardIDs, id) {
+					out = append(out, id)
 				}
-				ui.Row().Key(id).Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
-					ui.Text(a.cardTitle(id)).Style(style.Grow(1))
-					a.iconButton("up-"+id, "↑", "↑", func() {
-						if i > 0 {
-							next := append([]string(nil), order...)
-							next[i-1], next[i] = next[i], next[i-1]
-							a.settings.Update(func(s *storage.Settings) { s.Cards = next })
-							a.saveSettings()
-						}
-					})
-					a.iconButton("down-"+id, "↓", "↓", func() {
-						if i < len(order)-1 {
-							next := append([]string(nil), order...)
-							next[i+1], next[i] = next[i], next[i+1]
-							a.settings.Update(func(s *storage.Settings) { s.Cards = next })
-							a.saveSettings()
-						}
-					})
-					on := ui.NewSignal(!includes(disabled, id))
-					ui.Switch(on, "").Key("enabled-" + id).Label(a.cardTitle(id)).OnChange(func() {
-						enabled := on.Peek()
-						a.settings.Update(func(s *storage.Settings) {
-							if enabled {
-								s.DisabledCards = remove(s.DisabledCards, id)
-							} else {
-								s.DisabledCards = append(append([]string(nil), s.DisabledCards...), id)
-							}
-						})
-						a.saveSettings()
-					})
-				})
 			}
+			return out
+		}, func(a, b []string) bool {
+			return slices.Equal(a, b)
+		})
+		ui.For(orderMemo, func(id string) string { return id }, func(id string) {
+			idx := ui.NewMemo(func() int { return slices.Index(orderMemo.Get(), id) })
+			move := func(delta int) {
+				cur := orderMemo.Peek()
+				i := slices.Index(cur, id)
+				j := i + delta
+				if i < 0 || j < 0 || j >= len(cur) {
+					return
+				}
+				next := append([]string(nil), cur...)
+				next[i], next[j] = next[j], next[i]
+				a.settings.Update(func(s *storage.Settings) { s.Cards = next })
+				a.saveSettings()
+			}
+			on := ui.NewSignal(!includes(disabledCardsField.Peek(), id))
+			ui.Watch(func() bool {
+				return !includes(disabledCardsField.Get(), id)
+			}, func(v, _ bool) { on.Set(v) })
+			ui.Row().Key(id).Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+				ui.Text(a.cardTitle(id)).Style(style.Grow(1))
+				a.iconButtonDisabledFn("up-"+id, "↑", "↑", func() bool {
+					return idx.Get() <= 0
+				}, func() { move(-1) })
+				a.iconButtonDisabledFn("down-"+id, "↓", "↓", func() bool {
+					i := idx.Get()
+					return i < 0 || i >= len(orderMemo.Get())-1
+				}, func() { move(1) })
+				transitionedSwitch(on, "").Key("enabled-" + id).Label(a.cardTitle(id)).OnChange(func() {
+					enabled := on.Peek()
+					a.settings.Update(func(s *storage.Settings) {
+						if enabled {
+							s.DisabledCards = remove(s.DisabledCards, id)
+						} else {
+							s.DisabledCards = append(append([]string(nil), s.DisabledCards...), id)
+						}
+					})
+					a.saveSettings()
+				})
+			})
 		})
 		ui.Row().Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
 			transitionedButton(locales.In(a.language()).Reset()).OnClick(func() {

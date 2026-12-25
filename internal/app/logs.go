@@ -145,9 +145,10 @@ func (a *App) logs() {
 				ui.Text(entry.Level.String()).Style(style.Font("monospace"), style.FontSize(10), style.Width(48), style.TextColor(color))
 				ui.Spans(func() []ui.Span {
 					return a.logSpans(a.redactSensitive(entry.Message), a.logState.query.Get())
-				}).Style(style.Font("monospace"), style.FontSize(12), style.Grow(1)).Selectable()
+				}).Style(style.Font("monospace"), style.FontSize(12), style.Grow(1))
 			})
 		}).FollowEnd().Style(style.Grow(1), style.Width(style.Fill), style.Background(colorCard), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(12))
+		logList.Selectable()
 		logList.Key("log-list")
 
 		ui.Show(func() bool { return len(entries.Get()) == 0 }, func() {

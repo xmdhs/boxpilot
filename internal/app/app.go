@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,10 @@ type App struct {
 	client               *api.Client
 	activeServer         *api.Server
 	traySuspended        bool
+	traySuspendSeq       uint64
+	trayReclaimTimer     *time.Timer
+	trayReclaimDelay     time.Duration
+	reclaimMemory        func()
 	connectionCancel     context.CancelFunc
 	connectionContext    context.Context
 	generation           uint64
@@ -414,36 +419,97 @@ func (a *App) trayRPC(key string, fn func(context.Context, *api.Client) error, d
 	})
 }
 
+const defaultTrayReclaimDelay = 750 * time.Millisecond
+
+func defaultReclaimMemory() {
+	runtime.GC()
+	debug.FreeOSMemory()
+}
+
+func (a *App) cancelTrayMemoryReclaim() {
+	if a.trayReclaimTimer != nil {
+		a.trayReclaimTimer.Stop()
+		a.trayReclaimTimer = nil
+	}
+}
+
+func (a *App) scheduleTrayMemoryReclaim() {
+	a.cancelTrayMemoryReclaim()
+	delay := a.trayReclaimDelay
+	if delay <= 0 {
+		delay = defaultTrayReclaimDelay
+	}
+	seq := a.traySuspendSeq
+	a.trayReclaimTimer = time.AfterFunc(delay, func() {
+		a.post(func() {
+			if !a.traySuspended || a.win != nil || a.traySuspendSeq != seq {
+				return
+			}
+			reclaim := a.reclaimMemory
+			if reclaim == nil {
+				reclaim = defaultReclaimMemory
+			}
+			go reclaim()
+		})
+	})
+}
+
 func (a *App) suspendConnectionForTray() {
 	a.traySuspended = true
-	if a.connectionCancel == nil && a.client == nil {
-		return
-	}
-	a.generation++
-	if a.connectionCancel != nil {
-		a.connectionCancel()
-		a.connectionCancel = nil
-	}
-	a.connectionContext = nil
-	if a.client != nil {
-		a.client.Close()
-		a.client = nil
+	a.traySuspendSeq++
+	if a.connectionCancel != nil || a.client != nil {
+		a.generation++
+		if a.connectionCancel != nil {
+			a.connectionCancel()
+			a.connectionCancel = nil
+		}
+		a.connectionContext = nil
+		if a.client != nil {
+			a.client.Close()
+			a.client = nil
+		}
 	}
 	if cancel := a.jobs["tool"]; cancel != nil {
 		cancel()
 	}
-	// 保留 activeServer 与 Phase/Groups 缓存供托盘菜单直接秒开，释放高频大块缓冲。
+	// 保留 activeServer 与 Phase/Groups 缓存供托盘菜单直接秒开，释放其余 UI 缓存与高频缓冲。
 	a.snapshot.Update(func(s *api.Snapshot) {
 		s.Connections = nil
 		s.Logs = nil
 		s.UploadHistory = nil
 		s.DownloadHistory = nil
+		s.Outbounds = nil
+		s.Status = nil
+		s.ServiceStatus = nil
+		s.Modes = nil
+		s.StreamErrors = nil
 	})
 	a.logState.frozen = nil
 	a.logState.paused.Set(false)
+	a.toolState.quality = nil
+	a.toolState.stun = nil
+	a.toolState.err = ""
+	a.touchTools()
+	if a.profile.draft != nil && !a.profile.draft.dirty && !a.busy["save-profile"] {
+		a.clearProfileDraft()
+	}
+	if !a.server.open.Peek() && a.server.draft != nil {
+		a.server.draft = nil
+	}
+	if !a.dialog.errorOpen.Peek() {
+		a.dialog.errorText = ""
+	}
+	if !a.dialog.confirmOpen.Peek() {
+		a.dialog.confirmTitle = ""
+		a.dialog.confirmMessage = ""
+		a.dialog.confirmButtonText = ""
+		a.dialog.confirmAction = nil
+	}
+	a.scheduleTrayMemoryReclaim()
 }
 
 func (a *App) resumeConnectionFromTray() {
+	a.cancelTrayMemoryReclaim()
 	if !a.traySuspended {
 		return
 	}
@@ -696,6 +762,7 @@ func (a *App) BeforeQuit(e *mygo.QuitEvent) {
 		return
 	}
 	a.closing.Set(true)
+	a.cancelTrayMemoryReclaim()
 	a.cancel()
 	if a.connectionCancel != nil {
 		a.connectionCancel()
@@ -731,6 +798,7 @@ func (a *App) QuitCanceled() {
 	}
 }
 func (a *App) Destroy() {
+	a.cancelTrayMemoryReclaim()
 	a.cancel()
 	if closer, ok := a.manager.(interface{ Close() }); ok {
 		closer.Close()

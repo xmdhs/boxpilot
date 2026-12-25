@@ -110,23 +110,40 @@ func (a *App) coreView() {
 				return a.statusColor(a.core.state.Phase)
 			})
 			profileIDField := a.settings.Field(func(st *storage.Settings) *string { return &st.ProfileID })
-			ui.Dynamic(func() {
+			versionText := ui.NewMemo(func() string {
+				a.core.rev.Get()
+				return a.core.state.Version
+			})
+			runningProfileText := ui.NewMemo(func() string {
+				a.core.rev.Get()
+				if a.core.state.Phase != "running" {
+					return ""
+				}
+				return a.runningProfileName()
+			})
+			profileMismatch := ui.NewMemo(func() bool {
 				a.core.rev.Get()
 				selectedProfileID := profileIDField.Get()
-				a.line(locales.In(a.language()).Version(), a.core.state.Version)
-				if a.core.state.Phase == "running" {
-					a.line(locales.In(a.language()).RunningProfile(), a.runningProfileName())
-					if a.core.profileID != "" && selectedProfileID != "" && selectedProfileID != a.core.profileID {
-						a.label(locales.In(a.language()).AnotherProfileIsSelectedTheRunningCoreIsUnchangedUntilTheNextStart())
-					}
-				}
-				if a.core.state.PID > 0 {
-					a.line("PID", fmt.Sprint(a.core.state.PID))
-				}
-				if a.core.state.URL != "" {
-					a.line("API", a.core.state.URL)
-				}
+				return a.core.state.Phase == "running" && a.core.profileID != "" && selectedProfileID != "" && selectedProfileID != a.core.profileID
 			})
+			pidText := ui.NewMemo(func() string {
+				a.core.rev.Get()
+				if a.core.state.PID > 0 {
+					return fmt.Sprint(a.core.state.PID)
+				}
+				return ""
+			})
+			apiURLText := ui.NewMemo(func() string {
+				a.core.rev.Get()
+				return a.core.state.URL
+			})
+			a.lineDyn(locales.In(a.language()).Version(), versionText.Get)
+			a.lineDyn(locales.In(a.language()).RunningProfile(), runningProfileText.Get)
+			ui.Show(profileMismatch.Get, func() {
+				a.label(locales.In(a.language()).AnotherProfileIsSelectedTheRunningCoreIsUnchangedUntilTheNextStart())
+			})
+			a.lineDyn("PID", pidText.Get)
+			a.lineDyn("API", apiURLText.Get)
 			ui.Show(func() bool {
 				a.core.rev.Get()
 				return a.core.state.Error != ""
@@ -158,10 +175,12 @@ func (a *App) coreView() {
 			return a.core.state.Output != ""
 		}, func() {
 			a.card(locales.In(a.language()).Logs(), func() {
-				ui.Text(func() string {
-					a.core.rev.Get()
-					return a.core.state.Output
-				}).Style(s.Font("monospace"), s.FontSize(11), s.MaxHeight(240)).Selectable()
+				ui.ScrollView().Key("core-output-scroll").Style(s.Width(s.Fill), s.MaxHeight(240)).Children(func() {
+					ui.Text(func() string {
+						a.core.rev.Get()
+						return a.core.state.Output
+					}).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(11)).Selectable()
+				})
 			})
 		})
 	})

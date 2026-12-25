@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,15 +64,70 @@ func (a *App) connections() {
 	})
 
 	connsField := a.snapshot.Field(func(sn *api.Snapshot) *[]model.ConnectionRow { return &sn.Connections })
-	rows := ui.NewMemoFunc(func() []model.ConnectionRow {
-		return model.FilterConnections(connsField.Get(), a.connectionQuery.Get(), filterField.Get(), sortField.Get())
+	allByID := ui.NewMemoFunc(func() map[string]model.ConnectionRow {
+		list := connsField.Get()
+		m := make(map[string]model.ConnectionRow, len(list))
+		for _, r := range list {
+			if r.Connection != nil {
+				m[r.Connection.GetId()] = r
+			}
+		}
+		return m
 	}, nil)
+	rowIDs := ui.NewMemoFunc(func() []string {
+		filtered := model.FilterConnections(connsField.Get(), a.connectionQuery.Get(), filterField.Get(), sortField.Get())
+		ids := make([]string, len(filtered))
+		for i, r := range filtered {
+			ids[i] = r.Connection.GetId()
+		}
+		return ids
+	}, func(a, b []string) bool {
+		return slices.Equal(a, b)
+	})
 
-	ui.List(rows, func(row model.ConnectionRow) string {
-		return row.Connection.GetId()
-	}, func(row model.ConnectionRow, _ ui.ListRow) {
-		conn := row.Connection
-		b := ui.ButtonBase().Key(conn.GetId()).Label(conn.GetId()).Style(
+	activeLabel := locales.In(a.language()).Active()
+	closedLabel := locales.In(a.language()).Closed()
+
+	ui.List(rowIDs, func(id string) string {
+		return id
+	}, func(id string, _ ui.ListRow) {
+		initial, ok := allByID.Peek()[id]
+		if !ok || initial.Connection == nil {
+			return
+		}
+		conn := initial.Connection
+		uplinkRate := ui.NewMemo(func() string {
+			if r, ok := allByID.Get()[id]; ok {
+				return model.FormatBytes(r.UplinkRate) + "/s"
+			}
+			return "0 B/s"
+		})
+		downlinkRate := ui.NewMemo(func() string {
+			if r, ok := allByID.Get()[id]; ok {
+				return model.FormatBytes(r.DownlinkRate) + "/s"
+			}
+			return "0 B/s"
+		})
+		uplinkTotal := ui.NewMemo(func() string {
+			if r, ok := allByID.Get()[id]; ok {
+				return model.FormatBytes(r.UplinkTotal)
+			}
+			return "0 B"
+		})
+		downlinkTotal := ui.NewMemo(func() string {
+			if r, ok := allByID.Get()[id]; ok {
+				return model.FormatBytes(r.DownlinkTotal)
+			}
+			return "0 B"
+		})
+		closed := ui.NewMemo(func() bool {
+			if r, ok := allByID.Get()[id]; ok {
+				return r.ClosedAt != 0
+			}
+			return false
+		})
+
+		b := ui.ButtonBase().Key(id).Label(id).Style(
 			s.Width(s.Fill),
 			s.Padding(15),
 			s.Radius(12),
@@ -90,36 +146,42 @@ func (a *App) connections() {
 						dest = conn.GetDestination()
 					}
 					ui.Text(dest).Style(s.Grow(1), s.SingleLine(true), s.Font("monospace"), s.FontSize(12))
-					if row.ClosedAt == 0 {
-						a.pill(locales.In(a.language()).Active(), s.Palette.Success)
-					} else {
-						a.pill(locales.In(a.language()).Closed(), s.Palette.Danger)
-					}
+					a.pillDyn(func() string {
+						if closed.Get() {
+							return closedLabel
+						}
+						return activeLabel
+					}, func() s.Color {
+						if closed.Get() {
+							return s.Palette.Danger
+						}
+						return s.Palette.Success
+					})
 				})
 				ui.Row().Style(s.Gap(20)).Children(func() {
 					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Grow(1)).Children(func() {
 						ui.Icon(icons["upload"]).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
-						ui.Text(model.FormatBytes(row.UplinkRate)+"/s").Style(s.Font("monospace"), s.FontSize(11))
+						ui.Text(uplinkRate.Get).Style(s.Font("monospace"), s.FontSize(11))
 						ui.Icon(icons["download"]).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
-						ui.Text(model.FormatBytes(row.DownlinkRate)+"/s").Style(s.Font("monospace"), s.FontSize(11))
+						ui.Text(downlinkRate.Get).Style(s.Font("monospace"), s.FontSize(11))
 					})
 					a.label(conn.GetInboundType() + " / " + conn.GetInbound()).Style(s.SingleLine(true))
 				})
 				ui.Row().Style(s.Gap(16)).Children(func() {
 					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Grow(1)).Children(func() {
 						ui.Icon(icons["upload"]).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
-						a.label(model.FormatBytes(row.UplinkTotal)).Style(s.Font("monospace"))
+						a.labelDyn(uplinkTotal.Get).Style(s.Font("monospace"))
 						ui.Icon(icons["download"]).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
-						a.label(model.FormatBytes(row.DownlinkTotal)).Style(s.Font("monospace"))
+						a.labelDyn(downlinkTotal.Get).Style(s.Font("monospace"))
 					})
 					a.label(conn.GetOutbound()).Style(s.SingleLine(true))
 				})
 			})
 		})
-		b.OnClick(func() { detailID.Set(conn.GetId()) })
+		b.OnClick(func() { detailID.Set(id) })
 	}).KeepOffset(true).Style(s.Grow(1), s.Width(s.Fill), s.Padding(0, pagePadding, pagePadding, pagePadding), s.Gap(8)).Key("connections-list")
 
-	ui.Show(func() bool { return len(rows.Get()) == 0 }, func() {
+	ui.Show(func() bool { return len(rowIDs.Get()) == 0 }, func() {
 		ui.Box().Style(s.Width(s.Fill), s.Padding(0, pagePadding, pagePadding, pagePadding)).Children(func() {
 			a.labelDyn(func() string {
 				if strings.TrimSpace(a.connectionQuery.Get()) != "" {
@@ -146,18 +208,14 @@ func (a *App) connections() {
 		if id == "" {
 			return false
 		}
-		for _, row := range connsField.Get() {
-			if row.Connection.GetId() == id {
-				return true
-			}
-		}
-		return false
+		_, ok := allByID.Get()[id]
+		return ok
 	}, func() {
-		a.connectionDetail(connsField, detailID)
+		a.connectionDetail(allByID, detailID)
 	})
 }
 
-func (a *App) connectionDetail(connsField *ui.Store[[]model.ConnectionRow], detailID *ui.Signal[string]) {
+func (a *App) connectionDetail(allByID *ui.Memo[map[string]model.ConnectionRow], detailID *ui.Signal[string]) {
 	size := ui.Current().Size()
 	ui.Overlay(func() {
 		back := ui.Row().Style(
@@ -188,30 +246,47 @@ func (a *App) connectionDetail(connsField *ui.Store[[]model.ConnectionRow], deta
 					a.iconButton("close-detail", locales.In(a.language()).Close(), "×", func() { detailID.Set("") })
 				})
 				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
-					ui.Dynamic(func() {
-						id := detailID.Get()
-						var row model.ConnectionRow
-						found := false
-						for _, r := range connsField.Get() {
-							if r.Connection.GetId() == id {
-								row = r
-								found = true
-								break
-							}
-						}
-						if !found {
+					ui.DynamicOn(detailID.Get, func(id string) {
+						if id == "" {
 							return
 						}
-						conn := row.Connection
+						initial, ok := allByID.Peek()[id]
+						if !ok || initial.Connection == nil {
+							return
+						}
+						conn := initial.Connection
+						uplinkTotal := ui.NewMemo(func() string {
+							if r, ok := allByID.Get()[id]; ok {
+								return model.FormatBytes(r.UplinkTotal)
+							}
+							return ""
+						})
+						downlinkTotal := ui.NewMemo(func() string {
+							if r, ok := allByID.Get()[id]; ok {
+								return model.FormatBytes(r.DownlinkTotal)
+							}
+							return ""
+						})
+						closedAt := ui.NewMemo(func() int64 {
+							if r, ok := allByID.Get()[id]; ok {
+								return r.ClosedAt
+							}
+							return 0
+						})
+						closedText := ui.NewMemo(func() string {
+							if ts := closedAt.Get(); ts > 0 {
+								return time.UnixMilli(ts).Format("2006-01-02 15:04:05")
+							}
+							return ""
+						})
+
 						ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.Padding(0, 24, 24, 24)).Children(func() {
 							a.label(conn.GetId()).Selectable()
 							a.card(locales.In(a.language()).Traffic(), func() {
 								a.line(locales.In(a.language()).CreatedAt(), time.UnixMilli(conn.GetCreatedAt()).Format("2006-01-02 15:04:05"))
-								a.line(locales.In(a.language()).Uplink(), model.FormatBytes(row.UplinkTotal))
-								a.line(locales.In(a.language()).Downlink(), model.FormatBytes(row.DownlinkTotal))
-								if row.ClosedAt > 0 {
-									a.line(locales.In(a.language()).Closed(), time.UnixMilli(row.ClosedAt).Format("2006-01-02 15:04:05"))
-								}
+								a.lineDyn(locales.In(a.language()).Uplink(), uplinkTotal.Get)
+								a.lineDyn(locales.In(a.language()).Downlink(), downlinkTotal.Get)
+								a.lineDyn(locales.In(a.language()).Closed(), closedText.Get)
 							})
 							a.card(locales.In(a.language()).Metadata(), func() {
 								a.line(locales.In(a.language()).Inbound(), conn.GetInbound())
@@ -231,13 +306,12 @@ func (a *App) connectionDetail(connsField *ui.Store[[]model.ConnectionRow], deta
 									a.line(locales.In(a.language()).User(), process.GetUserName())
 								})
 							}
-							if row.ClosedAt == 0 {
+							ui.Show(func() bool { return closedAt.Get() == 0 }, func() {
 								transitionedButton(locales.In(a.language()).CloseConnection()).Style(s.TextColor(s.Palette.Danger)).OnClick(func() {
-									connID := conn.GetId()
-									a.rpc("close-"+connID, func(ctx context.Context, client *api.Client) error { return client.CloseConnection(ctx, connID) })
+									a.rpc("close-"+id, func(ctx context.Context, client *api.Client) error { return client.CloseConnection(ctx, id) })
 									detailID.Set("")
 								})
-							}
+							})
 						})
 					})
 				})
